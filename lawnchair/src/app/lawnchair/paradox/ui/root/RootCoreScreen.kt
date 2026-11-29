@@ -258,7 +258,10 @@ private fun TerminalTab() {
             }
 
             FilledTonalButton(
-                onClick = { output = ""; command = "" },
+                onClick = {
+                    output = ""
+                    command = ""
+                },
                 enabled = !running,
             ) {
                 Text("Clear")
