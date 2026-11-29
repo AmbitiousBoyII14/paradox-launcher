@@ -177,6 +177,12 @@ android {
         resValues true
     }
 
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     packagingOptions.resources.excludes += [
         "**/*.proto",
         "**/*.bin",
@@ -413,6 +419,7 @@ dependencies {
     withQuickstepImplementation projects.concurrent
 //    withQuickstepImplementation projects.compose
     withQuickstepImplementation projects.modules.widgetpicker
+    implementation projects.modules.paradoxVm
     implementation libs.androidx.dynamicanimation
 
     implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd-16.jar')

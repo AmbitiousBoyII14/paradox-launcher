@@ -17,6 +17,7 @@ import app.lawnchair.backup.ui.CreateBackupScreen
 import app.lawnchair.backup.ui.restoreBackupGraph
 import app.lawnchair.backup.ui.restoreNovaBackupGraph
 import app.lawnchair.paradox.root.ui.RootCoreScreen
+import app.lawnchair.paradox.vm.ui.ParadoxVmScreen
 import app.lawnchair.preferences.BasePreferenceManager
 import app.lawnchair.preferences.preferenceManager
 import app.lawnchair.ui.preferences.LocalIsExpandedScreen
@@ -234,6 +235,9 @@ fun PreferenceNavigation(
         composable<ParadoxRootCore>(
             deepLinks = getDeepLink(ParadoxRootCore),
         ) { RootCoreScreen(onBack = { navController.popBackStack() }) }
+        composable<ParadoxVirtualMachines>(
+            deepLinks = getDeepLink(ParadoxVirtualMachines),
+        ) { ParadoxVmScreen(onBack = { navController.popBackStack() }) }
         composable<Predictions>(
             deepLinks = getDeepLink(Predictions),
         ) { PredictionsPreferences() }

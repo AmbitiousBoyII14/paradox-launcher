@@ -83,6 +83,7 @@ import app.lawnchair.ui.preferences.navigation.General
 import app.lawnchair.ui.preferences.navigation.Gestures
 import app.lawnchair.ui.preferences.navigation.HomeScreen
 import app.lawnchair.ui.preferences.navigation.ParadoxRootCore
+import app.lawnchair.ui.preferences.navigation.ParadoxVirtualMachines
 import app.lawnchair.ui.preferences.navigation.PreferenceRootRoute
 import app.lawnchair.ui.preferences.navigation.Quickstep
 import app.lawnchair.ui.preferences.navigation.Search
@@ -233,7 +234,9 @@ fun PreferencesDashboard(
 
         ParadoxPreferencesSection(
             onNavigateToRootCore = { onNavigate(ParadoxRootCore) },
-            isSelected = currentRoute is ParadoxRootCore,
+            onNavigateToVirtualMachines = { onNavigate(ParadoxVirtualMachines) },
+            isRootCoreSelected = currentRoute is ParadoxRootCore,
+            isVirtualMachinesSelected = currentRoute is ParadoxVirtualMachines,
         )
     }
 }

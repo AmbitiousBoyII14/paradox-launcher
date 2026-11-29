@@ -34,8 +34,8 @@ jobs:
       - name: Verify code style (Spotless)
         run: ./gradlew spotlessCheck
 
-      - name: Run available unit tests (GithubDebug)
-        run: ./gradlew testLawnWithQuickstepGithubDebugUnitTest --stacktrace
+      - name: Run available unit tests (Paradox VM + GithubDebug)
+        run: ./gradlew :modules:paradox-vm:testDebugUnitTest testLawnWithQuickstepGithubDebugUnitTest --stacktrace
 
       - name: Build Paradox Launcher (GithubDebug)
         run: ./gradlew assembleLawnWithQuickstepGithubDebug --stacktrace
@@ -51,6 +51,17 @@ jobs:
           echo "Generated APK: ${APK_PATH}"
           ls -lh "${APK_PATH}"
           sha256sum "${APK_PATH}"
+          python3 - "${APK_PATH}" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = set(z.namelist())
+              for req in [
+                  "lib/arm64-v8a/libparadox_vmd.so",
+                  "lib/arm64-v8a/libparadox_vm_jni.so",
+              ]:
+                  assert req in names, f"Missing native artifact in APK: {req}"
+                  print(f"Verified APK native artifact: {req} ({z.getinfo(req).file_size} bytes)")
+          PY
           AAPT2=$(find "${ANDROID_HOME}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "${AAPT2}" ]; then
             "${AAPT2}" dump badging "${APK_PATH}" | grep -E "package:|sdkVersion:|targetSdkVersion:|application-label:|launchable-activity:" || true

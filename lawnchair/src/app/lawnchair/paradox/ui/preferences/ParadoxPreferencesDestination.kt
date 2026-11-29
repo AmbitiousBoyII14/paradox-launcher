@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,13 +28,16 @@ import com.google.android.msdl.data.model.MSDLToken
 /**
  * Composable snippet injected into the Lawnchair preferences dashboard.
  *
- * Shows live RootCore status (Root uid 0, Shizuku ADB uid 2000, or Standard Shell).
+ * Exposes Paradox RootCore (Root uid 0 / Shizuku ADB / Standard Shell) and
+ * Paradox Virtual Machines (:modules:paradox-vm Android container manager).
  */
 @Composable
 fun ParadoxPreferencesSection(
     onNavigateToRootCore: () -> Unit,
+    onNavigateToVirtualMachines: () -> Unit,
     modifier: Modifier = Modifier,
-    isSelected: Boolean = false,
+    isRootCoreSelected: Boolean = false,
+    isVirtualMachinesSelected: Boolean = false,
 ) {
     val privilegeMode by RootCore.privilegeMode.collectAsState()
     val mMSDLPlayerWrapper = MSDLPlayerWrapper.INSTANCE.get(LocalContext.current)
@@ -51,6 +55,12 @@ fun ParadoxPreferencesSection(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val vmSubtitle = when (privilegeMode) {
+        RootCore.PrivilegeMode.Root -> "Android guest containers, ROMs, guest APKs & guest root"
+        RootCore.PrivilegeMode.ShizukuAdb -> "Probe kernel namespaces, manage ROMs & companion VMs"
+        else -> "Virtual Android instances, Waydroid ARM64 ROMs & host probe"
+    }
+
     PreferenceGroup(
         heading = "Paradox",
         modifier = modifier,
@@ -59,11 +69,11 @@ fun ParadoxPreferencesSection(
             title = {
                 Text(
                     text = "RootCore",
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    color = if (isRootCoreSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 )
             },
             modifier = Modifier.background(
-                if (isSelected) MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp) else Color.Transparent,
+                if (isRootCoreSelected) MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp) else Color.Transparent,
             ),
             description = {
                 Text(text = subtitle)
@@ -84,6 +94,38 @@ fun ParadoxPreferencesSection(
             onClick = {
                 mMSDLPlayerWrapper.playToken(MSDLToken.TAP_LOW_EMPHASIS)
                 onNavigateToRootCore()
+            },
+        )
+
+        PreferenceTemplate(
+            title = {
+                Text(
+                    text = "Virtual Machines",
+                    color = if (isVirtualMachinesSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            },
+            modifier = Modifier.background(
+                if (isVirtualMachinesSelected) MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp) else Color.Transparent,
+            ),
+            description = {
+                Text(text = vmSubtitle)
+            },
+            startWidget = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Computer,
+                        contentDescription = null,
+                        tint = if (isVirtualMachinesSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            },
+            onClick = {
+                mMSDLPlayerWrapper.playToken(MSDLToken.TAP_LOW_EMPHASIS)
+                onNavigateToVirtualMachines()
             },
         )
     }
