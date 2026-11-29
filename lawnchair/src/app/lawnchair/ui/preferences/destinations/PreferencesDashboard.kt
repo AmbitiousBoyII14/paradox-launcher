@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import app.lawnchair.LawnchairApp
 import app.lawnchair.LawnchairLauncher
+import app.lawnchair.paradox.ui.preferences.ParadoxPreferencesSection
 import app.lawnchair.preferences.getAdapter
 import app.lawnchair.preferences.observeAsState
 import app.lawnchair.preferences.preferenceManager
@@ -81,6 +82,7 @@ import app.lawnchair.ui.preferences.navigation.Folders
 import app.lawnchair.ui.preferences.navigation.General
 import app.lawnchair.ui.preferences.navigation.Gestures
 import app.lawnchair.ui.preferences.navigation.HomeScreen
+import app.lawnchair.ui.preferences.navigation.ParadoxRootCore
 import app.lawnchair.ui.preferences.navigation.PreferenceRootRoute
 import app.lawnchair.ui.preferences.navigation.Quickstep
 import app.lawnchair.ui.preferences.navigation.Search
@@ -92,7 +94,6 @@ import com.android.launcher3.BuildConfig
 import com.android.launcher3.R
 import com.android.launcher3.util.MSDLPlayerWrapper
 import com.google.android.msdl.data.model.MSDLToken
-import app.lawnchair.paradox.ui.preferences.ParadoxPreferencesSection
 
 @Composable
 fun PreferencesDashboard(
@@ -229,6 +230,11 @@ fun PreferencesDashboard(
                 isSelected = currentRoute is About,
             )
         }
+
+        ParadoxPreferencesSection(
+            onNavigateToRootCore = { onNavigate(ParadoxRootCore) },
+            isSelected = currentRoute is ParadoxRootCore,
+        )
     }
 }
 
@@ -381,6 +387,4 @@ fun openAppInfo(context: Context) {
     val launcherApps = context.getSystemService<LauncherApps>()
     val componentName = ComponentName(context, LawnchairLauncher::class.java)
     launcherApps?.startAppDetailsActivity(componentName, Process.myUserHandle(), null, null)
-        ParadoxPreferencesSection(onNavigateToRootCore = {})
-
 }

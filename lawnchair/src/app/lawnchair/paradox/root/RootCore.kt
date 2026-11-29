@@ -1,18 +1,16 @@
 package app.lawnchair.paradox.root
 
-import android.content.Context
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.io.SuFile
 import com.topjohnwu.superuser.io.SuFileInputStream
 import com.topjohnwu.superuser.io.SuFileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Paradox Launcher — RootCore
@@ -33,7 +31,8 @@ object RootCore {
 
     // Operation history ring buffer (max 200 entries)
     private val _history = ArrayDeque<OperationRecord>(200)
-    val history: List<OperationRecord> get() = _history.toList()
+    val history: List<OperationRecord>
+        get() = synchronized(_history) { _history.toList() }
 
     // --- Initialisation ---------------------------------------------------------
 
@@ -42,11 +41,14 @@ object RootCore {
      * Safe to call even when root is not available.
      */
     suspend fun initialise() = withContext(Dispatchers.IO) {
-        Shell.setDefaultBuilder(
-            Shell.Builder.create()
-                .setFlags(Shell.FLAG_REDIRECT_STDERR)
-                .setTimeout(10),
-        )
+        // Default builder can only be set once before the main shell is created.
+        runCatching {
+            Shell.setDefaultBuilder(
+                Shell.Builder.create()
+                    .setFlags(Shell.FLAG_REDIRECT_STDERR)
+                    .setTimeout(10),
+            )
+        }
         val available = Shell.rootAccess()
         _rootState.value = if (available) RootState.Granted else RootState.Denied
     }
@@ -114,7 +116,7 @@ object RootCore {
     suspend fun readFile(path: String): String? = withContext(Dispatchers.IO) {
         if (!isRooted) return@withContext null
         runCatching {
-            SuFileInputStream.open(SuFile(path)).bufferedReader().readText()
+            SuFileInputStream.open(SuFile(path)).bufferedReader().use { it.readText() }
         }.getOrNull()
     }
 
@@ -147,28 +149,22 @@ object RootCore {
     suspend fun remountSystemRo(): CommandResult = execute("mount -o remount,ro /system")
 
     /** Set a system property. */
-    suspend fun setSystemProp(key: String, value: String): CommandResult =
-        execute("setprop $key $value")
+    suspend fun setSystemProp(key: String, value: String): CommandResult = execute("setprop $key $value")
 
     /** Clear package data. */
-    suspend fun clearPackageData(packageName: String): CommandResult =
-        execute("pm clear $packageName")
+    suspend fun clearPackageData(packageName: String): CommandResult = execute("pm clear $packageName")
 
     /** Force-stop a package. */
-    suspend fun forceStop(packageName: String): CommandResult =
-        execute("am force-stop $packageName")
+    suspend fun forceStop(packageName: String): CommandResult = execute("am force-stop $packageName")
 
     /** Grant a runtime permission to a package. */
-    suspend fun grantPermission(packageName: String, permission: String): CommandResult =
-        execute("pm grant $packageName $permission")
+    suspend fun grantPermission(packageName: String, permission: String): CommandResult = execute("pm grant $packageName $permission")
 
     /** Revoke a runtime permission from a package. */
-    suspend fun revokePermission(packageName: String, permission: String): CommandResult =
-        execute("pm revoke $packageName $permission")
+    suspend fun revokePermission(packageName: String, permission: String): CommandResult = execute("pm revoke $packageName $permission")
 
     /** Install an APK as root (silent install). */
-    suspend fun installApk(apkPath: String): CommandResult =
-        execute("pm install -r \"$apkPath\"")
+    suspend fun installApk(apkPath: String): CommandResult = execute("pm install -r \"$apkPath\"")
 
     /** Uninstall a package (including system apps). */
     suspend fun uninstallPackage(packageName: String, keepData: Boolean = false): CommandResult {
@@ -177,23 +173,24 @@ object RootCore {
     }
 
     /** Reboot the device. */
-    suspend fun reboot(mode: RebootMode = RebootMode.Normal): CommandResult =
-        execute(
-            when (mode) {
-                RebootMode.Normal -> "reboot"
-                RebootMode.Recovery -> "reboot recovery"
-                RebootMode.Bootloader -> "reboot bootloader"
-                RebootMode.FastbootD -> "reboot fastbootd"
-            },
-        )
+    suspend fun reboot(mode: RebootMode = RebootMode.Normal): CommandResult = execute(
+        when (mode) {
+            RebootMode.Normal -> "reboot"
+            RebootMode.Recovery -> "reboot recovery"
+            RebootMode.Bootloader -> "reboot bootloader"
+            RebootMode.FastbootD -> "reboot fastbootd"
+        },
+    )
 
     // --- History ----------------------------------------------------------------
 
-    fun clearHistory() = _history.clear()
+    fun clearHistory() = synchronized(_history) { _history.clear() }
 
     private fun addHistory(record: OperationRecord) {
-        if (_history.size >= 200) _history.removeFirst()
-        _history.addLast(record)
+        synchronized(_history) {
+            if (_history.size >= 200) _history.removeFirst()
+            _history.addLast(record)
+        }
     }
 
     // --- Models -----------------------------------------------------------------
@@ -208,10 +205,9 @@ object RootCore {
         val command: String,
     ) {
         companion object {
-            fun success(output: String, command: String) =
-                CommandResult(true, output, command)
-            fun failure(output: String, command: String) =
-                CommandResult(false, output, command)
+            fun success(output: String, command: String) = CommandResult(true, output, command)
+
+            fun failure(output: String, command: String) = CommandResult(false, output, command)
         }
     }
 

@@ -32,7 +32,7 @@
     -->
 
     <application
-        android:name="app.lawnchair.LawnchairApp"
+        android:name="app.lawnchair.paradox.ParadoxLauncherApp"
         android:backupAgent="com.android.launcher3.LauncherBackupAgent"
         android:fullBackupOnly="true"
         android:fullBackupContent="@xml/backupscheme"

@@ -15,29 +15,53 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: true
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
           java-version: '21'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify code style (Spotless)
+        run: ./gradlew spotlessCheck
+
       - name: Build Paradox Launcher (GithubDebug)
         run: ./gradlew assembleLawnWithQuickstepGithubDebug --stacktrace
 
+      - name: Verify generated APK
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "${APK_PATH}" ] || [ ! -f "${APK_PATH}" ]; then
+            echo "ERROR: No APK generated under build/outputs/apk"
+            exit 1
+          fi
+          echo "Generated APK: ${APK_PATH}"
+          ls -lh "${APK_PATH}"
+          sha256sum "${APK_PATH}"
+          AAPT2=$(find "${ANDROID_HOME}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "${AAPT2}" ]; then
+            "${AAPT2}" dump badging "${APK_PATH}" | grep -E "package:|sdkVersion:|targetSdkVersion:|application-label:|launchable-activity:" || true
+            "${AAPT2}" dump xmltree "${APK_PATH}" --file AndroidManifest.xml | grep -E "android:name.*ParadoxLauncherApp" || true
+          fi
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "${APKSIGNER}" ]; then
+            "${APKSIGNER}" verify --print-certs "${APK_PATH}"
+          fi
+
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Paradox-Launcher-Debug
           path: build/outputs/apk/**/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30

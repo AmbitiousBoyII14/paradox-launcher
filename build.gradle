@@ -473,6 +473,7 @@ dependencies {
     ksp libs.room.compiler
 
     implementation libs.libsu.service
+    implementation libs.libsu.io
 
     implementation libs.airbnb.lottie
 
@@ -531,6 +532,8 @@ licensee {
     allow(SpdxId.BSD_3_Clause)
     allow(SpdxId.GPL_20_or_later)
     allowDependency(libs.libsu.core)
+    allowDependency(libs.libsu.io)
+    allowDependency(libs.libsu.nio)
     allowDependency(libs.libsu.service)
     allowUrl("https://github.com/patrykmichalik/opto/blob/master/LICENSE")
     allowUrl("https://github.com/RikkaApps/HiddenApiRefinePlugin/blob/main/LICENSE")

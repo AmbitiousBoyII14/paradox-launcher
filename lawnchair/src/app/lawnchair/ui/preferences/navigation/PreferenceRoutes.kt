@@ -103,6 +103,11 @@ data object ExperimentalFeatures : PreferenceRootRoute, PreferenceDeepLink {
 }
 
 @Serializable
+data object ParadoxRootCore : PreferenceRootRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/paradox-rootcore"
+}
+
+@Serializable
 data object Predictions : PreferenceRoute, PreferenceDeepLink {
     override val deepLink = "$URI/predictions"
 }
