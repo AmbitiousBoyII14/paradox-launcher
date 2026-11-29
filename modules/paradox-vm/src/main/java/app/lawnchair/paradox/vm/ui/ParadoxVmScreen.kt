@@ -525,6 +525,7 @@ private fun InstanceCard(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = state.status.name,
                     style = MaterialTheme.typography.labelMedium,

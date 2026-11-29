@@ -61,8 +61,53 @@
 #ifndef NT_ARM_SYSTEM_CALL
 #define NT_ARM_SYSTEM_CALL 0x404
 #endif
+#ifndef SYS_SECCOMP
+#define SYS_SECCOMP 1
+#endif
 
 namespace {
+
+void write_stderr_literal(const char* s) {
+    if (!s) return;
+    ssize_t r = write(STDERR_FILENO, s, strlen(s));
+    (void)r;
+}
+
+void write_stderr_int(int v) {
+    char buf[24];
+    int idx = 0;
+    if (v == 0) {
+        buf[idx++] = '0';
+    } else {
+        bool neg = (v < 0);
+        unsigned int u = neg ? static_cast<unsigned int>(-v) : static_cast<unsigned int>(v);
+        char rev[24];
+        int ridx = 0;
+        while (u > 0 && ridx < 20) {
+            rev[ridx++] = static_cast<char>('0' + (u % 10));
+            u /= 10;
+        }
+        if (neg) buf[idx++] = '-';
+        while (ridx > 0) buf[idx++] = rev[--ridx];
+    }
+    ssize_t r = write(STDERR_FILENO, buf, static_cast<size_t>(idx));
+    (void)r;
+}
+
+void paradox_host_sigsys_handler(int, siginfo_t* si, void*) {
+    write_stderr_literal("paradox_vmd: host SIGSYS (seccomp trapped syscall ");
+    write_stderr_int(si ? si->si_syscall : -1);
+    write_stderr_literal(")\n");
+    _exit(128 + SIGSYS);
+}
+
+void install_host_sigsys_handler() {
+    struct sigaction sa{};
+    sa.sa_sigaction = paradox_host_sigsys_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSYS, &sa, nullptr);
+}
 
 // Portable Linux UAPI binderfs_device definition (works across all NDK API headers)
 struct ParadoxBinderfsDevice {
@@ -749,11 +794,37 @@ int cmd_probe() {
     return 0;
 }
 
+void stop_rootless_supervisor(const std::string& instance_dir, bool force_kill) {
+    const std::string run_dir = instance_dir + "/run";
+    const std::string pid_file = run_dir + "/init.pid";
+    std::string pid_str = read_text(pid_file);
+    pid_t pid = pid_str.empty() ? -1 : static_cast<pid_t>(atoi(pid_str.c_str()));
+
+    if (pid > 1 && kill(pid, 0) == 0) {
+        if (!force_kill) {
+            kill(-pid, SIGTERM);
+            kill(pid, SIGTERM);
+            for (int i = 0; i < 40; ++i) {
+                usleep(50000);
+                if (kill(pid, 0) != 0) break;
+            }
+        }
+        if (kill(pid, 0) == 0) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            usleep(100000);
+        }
+    }
+    unlink(pid_file.c_str());
+}
+
 int cmd_stop(const std::string& instance_dir, bool force_kill) {
     const std::string run_dir = instance_dir + "/run";
     const std::string pid_file = run_dir + "/init.pid";
     const std::string mode_str = read_text(run_dir + "/mode");
-    const bool is_rootless = (mode_str.find("rootless") != std::string::npos);
+    // Unprivileged hosts (getuid() != 0) run under Android's app seccomp-BPF filter which
+    // traps umount2() with SIGSYS (exit 159), so never enter container mount teardown unless uid 0.
+    const bool is_rootless = (mode_str.find("rootless") != std::string::npos) || (getuid() != 0);
     std::string pid_str = read_text(pid_file);
     pid_t pid = pid_str.empty() ? -1 : static_cast<pid_t>(atoi(pid_str.c_str()));
 
@@ -775,7 +846,7 @@ int cmd_stop(const std::string& instance_dir, bool force_kill) {
     unlink(pid_file.c_str());
 
     if (is_rootless) {
-        std::cout << "stopped=1\n";
+        std::cout << "stopped=1\n" << std::flush;
         return 0;
     }
 
@@ -1334,11 +1405,26 @@ bool pt_read_mem(pid_t pid, uint64_t addr, void* out, size_t len) {
 }
 
 bool pt_write_mem(pid_t pid, uint64_t addr, const void* data, size_t len) {
-    if (len > 32) {
-        struct iovec local_iov{const_cast<void*>(data), len};
-        struct iovec remote_iov{reinterpret_cast<void*>(addr), len};
-        if (process_vm_writev(pid, &local_iov, 1, &remote_iov, 1, 0) == static_cast<ssize_t>(len)) {
-            return true;
+    // Use /proc/<pid>/mem (openat + pwrite64, 100% Android seccomp allowlisted) for bulk writes,
+    // avoiding process_vm_writev in case an OEM seccomp/SELinux policy restricts it.
+    if (len > 64) {
+        char mem_path[64];
+        snprintf(mem_path, sizeof(mem_path), "/proc/%d/mem", static_cast<int>(pid));
+        int mfd = open(mem_path, O_RDWR | O_CLOEXEC);
+        if (mfd >= 0) {
+            const uint8_t* p = static_cast<const uint8_t*>(data);
+            size_t done = 0;
+            bool ok = true;
+            while (done < len) {
+                ssize_t w = pwrite(mfd, p + done, len - done, static_cast<off_t>(addr + done));
+                if (w <= 0) {
+                    ok = false;
+                    break;
+                }
+                done += static_cast<size_t>(w);
+            }
+            close(mfd);
+            if (ok) return true;
         }
     }
     const uint8_t* src = static_cast<const uint8_t*>(data);
@@ -1383,6 +1469,12 @@ bool str_starts_with(const std::string& s, const std::string& p) {
     return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
 
+bool is_virtual_host_fs(const std::string& p) {
+    return p == "/proc" || str_starts_with(p, "/proc/") ||
+           p == "/dev" || str_starts_with(p, "/dev/") ||
+           p == "/sys" || str_starts_with(p, "/sys/");
+}
+
 std::string normalize_guest_path(const std::string& p) {
     std::vector<std::string> parts;
     std::istringstream ss(p);
@@ -1407,31 +1499,133 @@ bool rootless_should_passthrough(const std::string& p, const std::string& rootfs
     if (p.empty() || p[0] != '/') return true;
     if (p == loader_path) return true;
     if (str_starts_with(p, rootfs)) return true;
-    if (p == "/proc" || str_starts_with(p, "/proc/")) return true;
-    if (p == "/dev" || str_starts_with(p, "/dev/")) return true;
-    if (p == "/sys" || str_starts_with(p, "/sys/")) return true;
+    if (is_virtual_host_fs(p)) return true;
     return false;
 }
 
 std::string resolve_in_rootfs(const std::string& rootfs, const std::string& guest_path, bool follow_final_symlink) {
     std::string cur = normalize_guest_path(guest_path);
     for (int depth = 0; depth < 16; ++depth) {
-        std::string host = (cur == "/") ? rootfs : (rootfs + cur);
-        if (!follow_final_symlink) return host;
-        char target[1024];
-        ssize_t n = readlink(host.c_str(), target, sizeof(target) - 1);
-        if (n < 0) return host;
-        target[n] = '\0';
-        std::string link_target(target);
-        if (!link_target.empty() && link_target[0] == '/') {
-            cur = normalize_guest_path(link_target);
-        } else {
-            size_t slash = cur.find_last_of('/');
-            std::string dir = (slash == std::string::npos || slash == 0) ? "/" : cur.substr(0, slash);
-            cur = normalize_guest_path(dir + "/" + link_target);
+        if (is_virtual_host_fs(cur)) return cur;
+
+        // Split components and resolve intermediate directory symlinks inside rootfs
+        std::vector<std::string> comps;
+        {
+            std::istringstream ss(cur);
+            std::string seg;
+            while (std::getline(ss, seg, '/')) {
+                if (!seg.empty()) comps.push_back(seg);
+            }
+        }
+        if (comps.empty()) return rootfs;
+
+        bool restarted = false;
+        std::string built;
+        for (size_t i = 0; i < comps.size(); ++i) {
+            bool is_last = (i + 1 == comps.size());
+            std::string next_guest = built + "/" + comps[i];
+            std::string next_host = rootfs + next_guest;
+            if (!is_last || follow_final_symlink) {
+                char target[1024];
+                ssize_t n = readlink(next_host.c_str(), target, sizeof(target) - 1);
+                if (n > 0) {
+                    target[n] = '\0';
+                    std::string link_target(target);
+                    std::string rest;
+                    for (size_t j = i + 1; j < comps.size(); ++j) {
+                        rest += "/";
+                        rest += comps[j];
+                    }
+                    if (link_target[0] == '/') {
+                        cur = normalize_guest_path(link_target + rest);
+                    } else {
+                        std::string base_dir = built.empty() ? "/" : built;
+                        cur = normalize_guest_path(base_dir + "/" + link_target + rest);
+                    }
+                    restarted = true;
+                    break;
+                }
+            }
+            built = next_guest;
+        }
+        if (!restarted) {
+            return rootfs + cur;
         }
     }
-    return rootfs + cur;
+    return is_virtual_host_fs(cur) ? cur : (rootfs + cur);
+}
+
+// Syscalls missing from Android 8-15 app seccomp-BPF allowlists that musl/glibc/Go/Rust
+// try opportunistically and cleanly fall back from when returning -ENOSYS.
+// Explicit numeric literals ensure NDK API 26 headers still catch Linux 5.x/6.x syscalls.
+bool is_android_seccomp_enosys_syscall(uint64_t nr) {
+    // Unified Linux >= 4.18 syscall numbers (identical on ARM64 & x86_64)
+    if (nr == 435 /* clone3 */ ||
+        nr == 436 /* close_range */ ||
+        nr == 437 /* openat2 */ ||
+        nr == 439 /* faccessat2 */ ||
+        nr == 441 /* epoll_pwait2 */ ||
+        nr == 452 /* fchmodat2 */) {
+        return true;
+    }
+#if defined(__aarch64__)
+    return nr == 99  /* set_robust_list */ ||
+           nr == 100 /* get_robust_list */ ||
+           nr == 283 /* membarrier */ ||
+           nr == 291 /* statx */ ||
+           nr == 293 /* rseq */;
+#elif defined(__x86_64__)
+    return nr == 273 /* set_robust_list */ ||
+           nr == 274 /* get_robust_list */ ||
+           nr == 324 /* membarrier */ ||
+           nr == 332 /* statx */ ||
+           nr == 334 /* rseq */;
+#else
+    (void)nr;
+    return false;
+#endif
+}
+
+// Credential/ownership syscalls blocked by Android SECCOMP_BLOCKLIST_APP.TXT
+bool is_android_seccomp_cred_syscall(uint64_t nr) {
+    return nr == __NR_setuid || nr == __NR_setgid ||
+           nr == __NR_setreuid || nr == __NR_setregid ||
+           nr == __NR_setresuid || nr == __NR_setresgid ||
+           nr == __NR_setgroups ||
+           nr == __NR_fchownat || nr == __NR_fchown
+#ifdef __NR_chown
+           || nr == __NR_chown
+#endif
+#ifdef __NR_lchown
+           || nr == __NR_lchown
+#endif
+        ;
+}
+
+// Privileged kernel/mount syscalls blocked by Android SECCOMP_BLOCKLIST_APP.TXT -> return -EPERM
+bool is_android_seccomp_eperm_syscall(uint64_t nr) {
+    return nr == __NR_mount || nr == __NR_umount2 ||
+           nr == __NR_chroot || nr == __NR_pivot_root ||
+           nr == __NR_swapon || nr == __NR_swapoff ||
+           nr == __NR_sethostname || nr == __NR_setdomainname ||
+           nr == __NR_init_module || nr == __NR_delete_module ||
+           nr == __NR_acct || nr == __NR_syslog || nr == __NR_reboot
+#ifdef __NR_finit_module
+           || nr == __NR_finit_module
+#endif
+#ifdef __NR_add_key
+           || nr == __NR_add_key
+#endif
+#ifdef __NR_keyctl
+           || nr == __NR_keyctl
+#endif
+#ifdef __NR_request_key
+           || nr == __NR_request_key
+#endif
+#ifdef __NR_kexec_load
+           || nr == __NR_kexec_load
+#endif
+        ;
 }
 
 struct RootlessTracee {
@@ -1439,17 +1633,24 @@ struct RootlessTracee {
     bool waiting_for_parent = false;
     uint64_t scratch_base = 0;
     uint64_t scratch_size = 0;
+    std::string guest_exe_path = "/bin/busybox";
+    std::string pending_guest_exe_path;
     bool in_syscall = false;
     uint64_t sysno = 0;
     PtRegs saved_regs{};
     bool restore_regs = false;
     bool fake_zero = false;
+    bool fake_enosys = false;
+    bool fake_eperm = false;
     bool fake_uid = false;
     bool fake_resuid = false;
     uint64_t resuid_ptrs[3] = {0, 0, 0};
     bool fix_getcwd = false;
     uint64_t getcwd_buf = 0;
     uint64_t getcwd_size = 0;
+    bool fix_readlink_exe = false;
+    uint64_t readlink_buf = 0;
+    uint64_t readlink_size = 0;
     bool emulate_mmap = false;
     int mmap_orig_fd = -1;
     uint64_t mmap_orig_len = 0;
@@ -1463,7 +1664,7 @@ int run_rootless_ptrace(
     const std::string& shell_cmd
 ) {
     if (!path_exists(loader_path)) {
-        std::cerr << "rootless: loader binary not found at " << loader_path << "\n";
+        std::cerr << "rootless: loader binary not found at " << loader_path << "\n" << std::flush;
         return 126;
     }
     std::string init_elf = resolve_in_rootfs(rootfs, "/bin/sh", true);
@@ -1471,13 +1672,18 @@ int run_rootless_ptrace(
         init_elf = resolve_in_rootfs(rootfs, "/bin/busybox", true);
     }
     if (!path_exists(init_elf)) {
-        std::cerr << "rootless: neither /bin/sh nor /bin/busybox exists in " << rootfs << "\n";
+        std::cerr << "rootless: neither /bin/sh nor /bin/busybox exists in " << rootfs << "\n" << std::flush;
         return 127;
+    }
+
+    std::string init_guest_exe = "/bin/sh";
+    if (str_starts_with(init_elf, rootfs) && init_elf.size() > rootfs.size()) {
+        init_guest_exe = init_elf.substr(rootfs.size());
     }
 
     pid_t child = fork();
     if (child < 0) {
-        std::cerr << "rootless: fork failed: " << strerror(errno) << "\n";
+        std::cerr << "rootless: fork failed: " << strerror(errno) << "\n" << std::flush;
         return 1;
     }
     if (child == 0) {
@@ -1509,7 +1715,7 @@ int run_rootless_ptrace(
     int status = 0;
     waitpid(child, &status, 0);
     if (!WIFSTOPPED(status)) {
-        return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+        return WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? (128 + WTERMSIG(status)) : 1);
     }
 
     long opts = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC;
@@ -1518,6 +1724,7 @@ int run_rootless_ptrace(
 
     std::unordered_map<pid_t, RootlessTracee> tracees;
     tracees[child] = RootlessTracee{};
+    tracees[child].guest_exe_path = init_guest_exe;
     int final_exit = 0;
 
     while (!tracees.empty()) {
@@ -1550,20 +1757,30 @@ int run_rootless_ptrace(
                 t.saved_regs = regs;
                 t.restore_regs = false;
                 t.fake_zero = false;
+                t.fake_enosys = false;
+                t.fake_eperm = false;
                 t.fake_uid = false;
                 t.fake_resuid = false;
                 t.fix_getcwd = false;
+                t.fix_readlink_exe = false;
                 t.emulate_mmap = false;
 
                 uint64_t nr = t.sysno;
+
+                // Helper: cancel a syscall safely under Android seccomp-BPF by rewriting sysno to
+                // __NR_getpid (always allowlisted on every Android ABI/version, unlike -1 which
+                // triggers SECCOMP_RET_TRAP -> SIGSYS on Android 8-15).
+                auto cancel_with_getpid = [&]() {
+                    pt_set_sysno(tid, regs, __NR_getpid);
+                    pt_set_regs(tid, regs);
+                };
 
                 // Loader PRDX handshake: host linker bootstrap complete, enable guest virtualization
                 if (nr == __NR_prctl && pt_get_arg(regs, 0) == kParadoxHandshakePrctl) {
                     t.scratch_base = pt_get_arg(regs, 1);
                     t.scratch_size = pt_get_arg(regs, 2);
                     t.guest_active = true;
-                    pt_set_sysno(tid, regs, -1);
-                    pt_set_regs(tid, regs);
+                    cancel_with_getpid();
                     t.fake_zero = true;
                     ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
                     continue;
@@ -1573,6 +1790,45 @@ int run_rootless_ptrace(
                     ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
                     continue;
                 }
+
+                // Intercept syscalls blocked/missing in Android's app seccomp-BPF BEFORE seccomp runs
+                if (is_android_seccomp_enosys_syscall(nr)) {
+                    cancel_with_getpid();
+                    t.fake_enosys = true;
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+                if (is_android_seccomp_cred_syscall(nr)) {
+                    cancel_with_getpid();
+                    if (guest_root) {
+                        t.fake_zero = true;
+                    } else {
+                        t.fake_eperm = true;
+                    }
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+                if (is_android_seccomp_eperm_syscall(nr)) {
+                    cancel_with_getpid();
+                    t.fake_eperm = true;
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+#if defined(__x86_64__) && defined(__NR_fork)
+                // Android x86_64 app seccomp blocks fork(2); rewrite to clone(SIGCHLD, 0, 0, 0, 0)
+                if (nr == __NR_fork) {
+                    pt_set_sysno(tid, regs, __NR_clone);
+                    pt_set_arg(regs, 0, SIGCHLD);
+                    pt_set_arg(regs, 1, 0);
+                    pt_set_arg(regs, 2, 0);
+                    pt_set_arg(regs, 3, 0);
+                    pt_set_arg(regs, 4, 0);
+                    t.restore_regs = true;
+                    pt_set_regs(tid, regs);
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+#endif
 
                 uint64_t scratch = t.scratch_base;
                 auto alloc_scratch = [&](size_t bytes) -> uint64_t {
@@ -1596,22 +1852,31 @@ int run_rootless_ptrace(
 
                 if (nr == __NR_openat || nr == __NR_faccessat || nr == __NR_newfstatat ||
                     nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_fchmodat ||
-                    nr == __NR_mknodat || nr == __NR_utimensat
-#ifdef __NR_faccessat2
-                    || nr == __NR_faccessat2
-#endif
-#ifdef __NR_statx
-                    || nr == __NR_statx
-#endif
-                ) {
-                    bool follow = (nr != __NR_unlinkat && nr != __NR_newfstatat
-#ifdef __NR_statx
-                                   && nr != __NR_statx
-#endif
-                    );
+                    nr == __NR_mknodat || nr == __NR_utimensat) {
+                    bool follow = (nr != __NR_unlinkat && nr != __NR_newfstatat);
                     rewrite_path_arg(1, follow);
                 } else if (nr == __NR_readlinkat) {
-                    rewrite_path_arg(1, false);
+                    std::string p = pt_read_cstr(tid, pt_get_arg(regs, 1));
+                    if (p == "/proc/self/exe") {
+                        t.fix_readlink_exe = true;
+                        t.readlink_buf = pt_get_arg(regs, 2);
+                        t.readlink_size = pt_get_arg(regs, 3);
+                        cancel_with_getpid();
+                    } else {
+                        rewrite_path_arg(1, false);
+                    }
+#ifdef __NR_readlink
+                } else if (nr == __NR_readlink) {
+                    std::string p = pt_read_cstr(tid, pt_get_arg(regs, 0));
+                    if (p == "/proc/self/exe") {
+                        t.fix_readlink_exe = true;
+                        t.readlink_buf = pt_get_arg(regs, 1);
+                        t.readlink_size = pt_get_arg(regs, 2);
+                        cancel_with_getpid();
+                    } else {
+                        rewrite_path_arg(0, false);
+                    }
+#endif
                 } else if (nr == __NR_chdir || nr == __NR_statfs || nr == __NR_truncate) {
                     rewrite_path_arg(0, true);
                 } else if (nr == __NR_getcwd) {
@@ -1664,6 +1929,9 @@ int run_rootless_ptrace(
 #endif
                 } else if (nr == __NR_execve) {
                     std::string p = pt_read_cstr(tid, pt_get_arg(regs, 0));
+                    if (p == "/proc/self/exe") {
+                        p = t.guest_exe_path;
+                    }
                     if (p != loader_path && !p.empty()) {
                         std::string host_target = rootless_should_passthrough(p, rootfs, loader_path)
                             ? p
@@ -1704,6 +1972,12 @@ int run_rootless_ptrace(
                             }
                         }
 
+                        if (str_starts_with(host_target, rootfs) && host_target.size() > rootfs.size()) {
+                            t.pending_guest_exe_path = host_target.substr(rootfs.size());
+                        } else {
+                            t.pending_guest_exe_path = p;
+                        }
+
                         std::vector<std::string> wrapped = {
                             loader_path, rootfs, host_target, guest_root ? "1" : "0",
                         };
@@ -1736,19 +2010,6 @@ int run_rootless_ptrace(
                     t.resuid_ptrs[0] = pt_get_arg(regs, 0);
                     t.resuid_ptrs[1] = pt_get_arg(regs, 1);
                     t.resuid_ptrs[2] = pt_get_arg(regs, 2);
-                } else if (guest_root && (
-                    nr == __NR_setuid || nr == __NR_setgid || nr == __NR_setreuid || nr == __NR_setregid ||
-                    nr == __NR_setresuid || nr == __NR_setresgid || nr == __NR_fchownat || nr == __NR_fchown
-#ifdef __NR_chown
-                    || nr == __NR_chown
-#endif
-#ifdef __NR_lchown
-                    || nr == __NR_lchown
-#endif
-                )) {
-                    pt_set_sysno(tid, regs, -1);
-                    pt_set_regs(tid, regs);
-                    t.fake_zero = true;
                 }
 
                 if (t.restore_regs) {
@@ -1765,6 +2026,18 @@ int run_rootless_ptrace(
                 }
                 if (t.fake_uid || t.fake_zero) {
                     pt_set_ret(regs, 0);
+                    dirty = true;
+                } else if (t.fake_enosys) {
+                    pt_set_ret(regs, static_cast<uint64_t>(-ENOSYS));
+                    dirty = true;
+                } else if (t.fake_eperm) {
+                    pt_set_ret(regs, static_cast<uint64_t>(-EPERM));
+                    dirty = true;
+                }
+                if (t.fix_readlink_exe && t.readlink_buf != 0 && t.readlink_size > 0) {
+                    size_t copy_len = std::min<size_t>(t.guest_exe_path.size(), static_cast<size_t>(t.readlink_size));
+                    pt_write_mem(tid, t.readlink_buf, t.guest_exe_path.data(), copy_len);
+                    pt_set_ret(regs, static_cast<uint64_t>(copy_len));
                     dirty = true;
                 }
                 if (t.fake_resuid && static_cast<int64_t>(pt_get_ret(regs)) == 0) {
@@ -1823,22 +2096,63 @@ int run_rootless_ptrace(
                     child_state.guest_active = tracees[tid].guest_active;
                     child_state.scratch_base = tracees[tid].scratch_base;
                     child_state.scratch_size = tracees[tid].scratch_size;
+                    child_state.guest_exe_path = tracees[tid].guest_exe_path;
                     if (child_state.waiting_for_parent) {
                         child_state.waiting_for_parent = false;
                         ptrace(PTRACE_SYSCALL, np, nullptr, nullptr);
                     }
                 }
             } else if (evt == PTRACE_EVENT_EXEC) {
-                tracees[tid].guest_active = false;
-                tracees[tid].scratch_base = 0;
-                tracees[tid].restore_regs = false;
-                tracees[tid].fake_uid = false;
-                tracees[tid].fake_zero = false;
-                tracees[tid].fake_resuid = false;
-                tracees[tid].fix_getcwd = false;
-                tracees[tid].emulate_mmap = false;
+                auto& t = tracees[tid];
+                t.guest_active = false;
+                t.scratch_base = 0;
+                if (!t.pending_guest_exe_path.empty()) {
+                    t.guest_exe_path = t.pending_guest_exe_path;
+                    t.pending_guest_exe_path.clear();
+                }
+                t.restore_regs = false;
+                t.fake_uid = false;
+                t.fake_zero = false;
+                t.fake_enosys = false;
+                t.fake_eperm = false;
+                t.fake_resuid = false;
+                t.fix_getcwd = false;
+                t.fix_readlink_exe = false;
+                t.emulate_mmap = false;
             }
             ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+        } else if (sig == SIGSYS) {
+            // Catch-all Android seccomp-BPF SECCOMP_RET_TRAP safety net:
+            // translate any unforeseen seccomp trap into clean -ENOSYS so guest tools fall back
+            // gracefully instead of dying with SIGSYS (exit 159).
+            siginfo_t si{};
+            if (ptrace(PTRACE_GETSIGINFO, tid, nullptr, &si) == 0 && si.si_code == SYS_SECCOMP) {
+                PtRegs regs{};
+                if (pt_get_regs(tid, regs)) {
+                    auto it = tracees.find(tid);
+                    if (it != tracees.end()) {
+                        auto& t = it->second;
+                        if (t.in_syscall) {
+                            t.in_syscall = false;
+                            if (t.restore_regs) regs = t.saved_regs;
+                        }
+                        t.restore_regs = false;
+                        t.fake_zero = false;
+                        t.fake_enosys = false;
+                        t.fake_eperm = false;
+                        t.fake_uid = false;
+                        t.fake_resuid = false;
+                        t.fix_getcwd = false;
+                        t.fix_readlink_exe = false;
+                        t.emulate_mmap = false;
+                    }
+                    pt_set_ret(regs, static_cast<uint64_t>(-ENOSYS));
+                    pt_set_regs(tid, regs);
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+            }
+            ptrace(PTRACE_SYSCALL, tid, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(sig)));
         } else {
             if (sig == SIGSTOP && tracees.find(tid) == tracees.end()) {
                 tracees[tid].waiting_for_parent = true;
@@ -1893,8 +2207,17 @@ int cmd_boot_rootless(
         return 3;
     }
 
-    // Stop any existing rootless supervisor cleanly before starting fresh
-    cmd_stop(instance_dir, true);
+    // Stop any existing rootless supervisor cleanly before starting fresh (never calls umount2)
+    stop_rootless_supervisor(instance_dir, true);
+
+    // Ensure guest /tmp, /root, and DNS resolver (/etc/resolv.conf) are ready for apk/networking
+    mkdirs(rootfs + "/tmp", 0777);
+    mkdirs(rootfs + "/root", 0755);
+    mkdirs(rootfs + "/etc", 0755);
+    const std::string resolv_path = rootfs + "/etc/resolv.conf";
+    if (read_text(resolv_path).empty()) {
+        write_text(resolv_path, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n");
+    }
 
     // Synchronous preflight inside the real guest rootfs to verify execution + read OS identity
     const std::string log_path = run_dir + "/boot.log";
@@ -1925,11 +2248,13 @@ int cmd_boot_rootless(
     close(pipefd[0]);
     int check_status = 0;
     waitpid(check_pid, &check_status, 0);
-    int preflight_rc = WIFEXITED(check_status) ? WEXITSTATUS(check_status) : 1;
+    int preflight_rc = WIFEXITED(check_status)
+        ? WEXITSTATUS(check_status)
+        : (WIFSIGNALED(check_status) ? (128 + WTERMSIG(check_status)) : 1);
 
     if (preflight_rc != 0 || preflight_out.find("GUEST_UID=") == std::string::npos) {
         write_text(log_path, "[paradox-vmd] Rootless preflight failed (rc=" + std::to_string(preflight_rc) + ")\n" + preflight_out);
-        std::cerr << "boot-rootless: guest preflight failed (rc=" << preflight_rc << "): " << preflight_out << "\n";
+        std::cerr << "boot-rootless: guest preflight failed (rc=" << preflight_rc << "): " << preflight_out << "\n" << std::flush;
         return 5;
     }
 
@@ -2013,13 +2338,15 @@ int cmd_boot_rootless(
               << "pid=" << sup_pid << "\n"
               << "mode=rootless_ptrace\n"
               << "guest_root=" << (guest_root ? 1 : 0) << "\n"
-              << "guest_os=" << guest_os << "\n";
+              << "guest_os=" << guest_os << "\n"
+              << std::flush;
     return alive ? 0 : 9;
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    install_host_sigsys_handler();
     if (argc < 2) {
         std::cerr << "Usage: paradox_vmd <probe|boot|boot-rootless|status|stop|reset|exec|exec-rootless|unsparse> [options]\n";
         return 1;
