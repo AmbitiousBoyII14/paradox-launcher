@@ -34,6 +34,9 @@ jobs:
       - name: Verify code style (Spotless)
         run: ./gradlew spotlessCheck
 
+      - name: Run available unit tests (GithubDebug)
+        run: ./gradlew testLawnWithQuickstepGithubDebugUnitTest --stacktrace
+
       - name: Build Paradox Launcher (GithubDebug)
         run: ./gradlew assembleLawnWithQuickstepGithubDebug --stacktrace
 

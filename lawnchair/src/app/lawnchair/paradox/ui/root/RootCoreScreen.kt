@@ -72,12 +72,16 @@ import kotlinx.coroutines.launch
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RootCoreScreen(onBack: () -> Unit = {}) {
+fun RootCoreScreen(
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit = {},
+) {
     val rootState by RootCore.rootState.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Status", "Terminal", "File Manager", "Device Tools", "History")
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 navigationIcon = {
