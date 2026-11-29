@@ -18,11 +18,13 @@
  */
 
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
@@ -33,17 +35,32 @@
 #include <sstream>
 #include <string>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/sysmacros.h>
+#ifdef __ANDROID__
 #include <sys/system_properties.h>
+#endif
+#include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
+
+#ifndef NT_PRSTATUS
+#define NT_PRSTATUS 1
+#endif
+#ifndef NT_ARM_SYSTEM_CALL
+#define NT_ARM_SYSTEM_CALL 0x404
+#endif
 
 namespace {
 
@@ -157,9 +174,85 @@ void remove_recursive(const std::string& path) {
 }
 
 std::string get_prop(const char* name) {
+#ifdef __ANDROID__
     char buf[PROP_VALUE_MAX] = {};
     __system_property_get(name, buf);
     return std::string(buf);
+#else
+    (void)name;
+    return {};
+#endif
+}
+
+struct RootlessProbeResult {
+    bool ptrace_ok = false;
+    int ptrace_errno = 0;
+    bool execmem_ok = false;
+    int execmem_errno = 0;
+    bool rwx_anon_ok = false;
+};
+
+RootlessProbeResult probe_rootless_capabilities() {
+    RootlessProbeResult out{};
+
+    // 1. Empirical ptrace self-test (PTRACE_TRACEME on a short-lived child)
+    int pipefd[2];
+    if (pipe(pipefd) == 0) {
+        pid_t child = fork();
+        if (child == 0) {
+            close(pipefd[0]);
+            int err = 0;
+            if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) != 0) {
+                err = errno;
+                ssize_t w = write(pipefd[1], &err, sizeof(err));
+                (void)w;
+                close(pipefd[1]);
+                _exit(1);
+            }
+            close(pipefd[1]);
+            raise(SIGSTOP);
+            _exit(0);
+        } else if (child > 0) {
+            close(pipefd[1]);
+            int st = 0;
+            waitpid(child, &st, 0);
+            if (WIFSTOPPED(st)) {
+                out.ptrace_ok = true;
+                ptrace(PTRACE_KILL, child, nullptr, nullptr);
+                waitpid(child, &st, 0);
+            } else {
+                int child_err = EPERM;
+                ssize_t n = read(pipefd[0], &child_err, sizeof(child_err));
+                out.ptrace_errno = (n == static_cast<ssize_t>(sizeof(child_err))) ? child_err : EPERM;
+            }
+            close(pipefd[0]);
+        } else {
+            out.ptrace_errno = errno;
+            close(pipefd[0]);
+            close(pipefd[1]);
+        }
+    }
+
+    // 2. Empirical anonymous RW -> RX execmem test (W^X safe ELF64 loader prerequisite)
+    void* mem = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mem != MAP_FAILED) {
+        if (mprotect(mem, 4096, PROT_READ | PROT_EXEC) == 0) {
+            out.execmem_ok = true;
+        } else {
+            out.execmem_errno = errno;
+        }
+        munmap(mem, 4096);
+    } else {
+        out.execmem_errno = errno;
+    }
+
+    // 3. Anonymous RWX test (used for shared-library PROT_EXEC mmap emulation under strict W^X)
+    void* rwx = mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (rwx != MAP_FAILED) {
+        out.rwx_anon_ok = true;
+        munmap(rwx, 4096);
+    }
+    return out;
 }
 
 bool host_supports_aarch32() {
@@ -616,6 +709,7 @@ int cmd_probe() {
 
     std::string avf_vm = get_prop("ro.boot.hypervisor.vm.supported");
     std::string avf_pvm = get_prop("ro.boot.hypervisor.protected_vm.supported");
+    RootlessProbeResult rootless = probe_rootless_capabilities();
 
     std::cout
         << "uid=" << getuid() << "\n"
@@ -646,30 +740,44 @@ int cmd_probe() {
         << "avf_vm=" << (avf_vm == "1" || avf_vm == "true" ? 1 : 0) << "\n"
         << "avf_pvm=" << (avf_pvm == "1" || avf_pvm == "true" ? 1 : 0) << "\n"
         << "selinux_enforcing=" << selinux_enforcing << "\n"
-        << "ashmem_exists=" << (path_exists("/dev/ashmem") ? 1 : 0) << "\n";
+        << "ashmem_exists=" << (path_exists("/dev/ashmem") ? 1 : 0) << "\n"
+        << "ptrace_ok=" << (rootless.ptrace_ok ? 1 : 0) << "\n"
+        << "ptrace_errno=" << rootless.ptrace_errno << "\n"
+        << "execmem_ok=" << (rootless.execmem_ok ? 1 : 0) << "\n"
+        << "execmem_errno=" << rootless.execmem_errno << "\n"
+        << "rwx_anon_ok=" << (rootless.rwx_anon_ok ? 1 : 0) << "\n";
     return 0;
 }
 
 int cmd_stop(const std::string& instance_dir, bool force_kill) {
     const std::string run_dir = instance_dir + "/run";
     const std::string pid_file = run_dir + "/init.pid";
+    const std::string mode_str = read_text(run_dir + "/mode");
+    const bool is_rootless = (mode_str.find("rootless") != std::string::npos);
     std::string pid_str = read_text(pid_file);
     pid_t pid = pid_str.empty() ? -1 : static_cast<pid_t>(atoi(pid_str.c_str()));
 
     if (pid > 1 && kill(pid, 0) == 0) {
         if (!force_kill) {
+            if (is_rootless) kill(-pid, SIGTERM);
             kill(pid, SIGTERM);
             for (int i = 0; i < 40; ++i) {
-                usleep(100000);
+                usleep(50000);
                 if (kill(pid, 0) != 0) break;
             }
         }
         if (kill(pid, 0) == 0) {
+            if (is_rootless) kill(-pid, SIGKILL);
             kill(pid, SIGKILL);
-            usleep(150000);
+            usleep(100000);
         }
     }
     unlink(pid_file.c_str());
+
+    if (is_rootless) {
+        std::cout << "stopped=1\n";
+        return 0;
+    }
 
     // Tear down cgroups
     std::istringstream cg_ss(read_text(run_dir + "/cgroups"));
@@ -720,7 +828,13 @@ int cmd_stop(const std::string& instance_dir, bool force_kill) {
 }
 
 int cmd_reset(const std::string& instance_dir) {
+    const std::string mode_str = read_text(instance_dir + "/run/mode");
+    const bool is_rootless = (mode_str.find("rootless") != std::string::npos);
     cmd_stop(instance_dir, true);
+    if (is_rootless) {
+        remove_recursive(instance_dir + "/rootfs");
+        mkdirs(instance_dir + "/rootfs", 0755);
+    }
     remove_recursive(instance_dir + "/data");
     remove_recursive(instance_dir + "/overlay");
     remove_recursive(instance_dir + "/run");
@@ -734,9 +848,12 @@ int cmd_reset(const std::string& instance_dir) {
 
 int cmd_status(const std::string& instance_dir) {
     const std::string pid_str = read_text(instance_dir + "/run/init.pid");
+    std::string mode_str = read_text(instance_dir + "/run/mode");
+    while (!mode_str.empty() && (mode_str.back() == '\n' || mode_str.back() == '\r')) mode_str.pop_back();
+    if (mode_str.empty()) mode_str = "container";
     pid_t pid = pid_str.empty() ? -1 : static_cast<pid_t>(atoi(pid_str.c_str()));
     if (pid <= 1 || kill(pid, 0) != 0) {
-        std::cout << "running=0\npid=-1\nrss_kb=0\nthreads=0\n";
+        std::cout << "running=0\npid=-1\nrss_kb=0\nthreads=0\nmode=" << mode_str << "\n";
         return 0;
     }
 
@@ -756,7 +873,8 @@ int cmd_status(const std::string& instance_dir) {
         }
     }
     std::cout << "running=1\npid=" << pid << "\nrss_kb=" << rss_kb
-              << "\nthreads=" << threads << "\nstate=" << state << "\n";
+              << "\nthreads=" << threads << "\nstate=" << state
+              << "\nmode=" << mode_str << "\n";
     return 0;
 }
 
@@ -1120,6 +1238,7 @@ int cmd_boot(const BootArgs& args) {
     }
 
     write_text(run_dir + "/init.pid", std::to_string(guest_host_pid));
+    write_text(run_dir + "/mode", "container\n");
     bool cg_ok = apply_cgroups(short_id, guest_host_pid, args.ram_mb, args.cpu_cores, run_dir);
 
     // Wait briefly (300ms) to verify guest init didn't immediately crash on execve
@@ -1135,11 +1254,774 @@ int cmd_boot(const BootArgs& args) {
     return alive ? 0 : 10;
 }
 
+// ============================================================================
+// Rootless Userspace Runtime (ptrace syscall virtualization + libparadox_loader.so)
+// Enables genuine Linux rootfs execution with optional virtual guest uid=0 on
+// unrooted Android 10-15 ARM64/x86_64 devices without unshare/mount/loop/KVM.
+// ============================================================================
+
+#if defined(__aarch64__) || defined(__x86_64__)
+
+constexpr uint64_t kParadoxHandshakePrctl = 0x50524458ULL;
+
+#if defined(__aarch64__)
+using PtRegs = struct user_pt_regs;
+inline uint64_t pt_get_sysno(const PtRegs& r) { return r.regs[8]; }
+inline void pt_set_sysno(pid_t pid, PtRegs& r, int64_t nr) {
+    int nr32 = static_cast<int>(nr);
+    struct iovec iov{&nr32, sizeof(nr32)};
+    ptrace(PTRACE_SETREGSET, pid, reinterpret_cast<void*>(NT_ARM_SYSTEM_CALL), &iov);
+    r.regs[8] = static_cast<uint64_t>(nr);
+}
+inline uint64_t pt_get_arg(const PtRegs& r, int i) { return r.regs[i]; }
+inline void pt_set_arg(PtRegs& r, int i, uint64_t v) { r.regs[i] = v; }
+inline uint64_t pt_get_ret(const PtRegs& r) { return r.regs[0]; }
+inline void pt_set_ret(PtRegs& r, uint64_t v) { r.regs[0] = v; }
+#elif defined(__x86_64__)
+using PtRegs = struct user_regs_struct;
+inline uint64_t pt_get_sysno(const PtRegs& r) { return r.orig_rax; }
+inline void pt_set_sysno(pid_t, PtRegs& r, int64_t nr) { r.orig_rax = static_cast<uint64_t>(nr); }
+inline uint64_t pt_get_arg(const PtRegs& r, int i) {
+    switch (i) {
+        case 0: return r.rdi;
+        case 1: return r.rsi;
+        case 2: return r.rdx;
+        case 3: return r.r10;
+        case 4: return r.r8;
+        case 5: return r.r9;
+        default: return 0;
+    }
+}
+inline void pt_set_arg(PtRegs& r, int i, uint64_t v) {
+    switch (i) {
+        case 0: r.rdi = v; break;
+        case 1: r.rsi = v; break;
+        case 2: r.rdx = v; break;
+        case 3: r.r10 = v; break;
+        case 4: r.r8 = v; break;
+        case 5: r.r9 = v; break;
+        default: break;
+    }
+}
+inline uint64_t pt_get_ret(const PtRegs& r) { return r.rax; }
+inline void pt_set_ret(PtRegs& r, uint64_t v) { r.rax = v; }
+#endif
+
+bool pt_get_regs(pid_t pid, PtRegs& r) {
+    struct iovec iov{&r, sizeof(r)};
+    return ptrace(PTRACE_GETREGSET, pid, reinterpret_cast<void*>(NT_PRSTATUS), &iov) == 0;
+}
+
+bool pt_set_regs(pid_t pid, PtRegs& r) {
+    struct iovec iov{&r, sizeof(r)};
+    return ptrace(PTRACE_SETREGSET, pid, reinterpret_cast<void*>(NT_PRSTATUS), &iov) == 0;
+}
+
+bool pt_read_mem(pid_t pid, uint64_t addr, void* out, size_t len) {
+    uint8_t* dst = static_cast<uint8_t*>(out);
+    size_t i = 0;
+    while (i < len) {
+        uint64_t aligned = (addr + i) & ~7ULL;
+        size_t off = static_cast<size_t>((addr + i) - aligned);
+        errno = 0;
+        long word = ptrace(PTRACE_PEEKDATA, pid, reinterpret_cast<void*>(aligned), nullptr);
+        if (word == -1 && errno != 0) return false;
+        size_t chunk = std::min(sizeof(long) - off, len - i);
+        memcpy(dst + i, reinterpret_cast<const uint8_t*>(&word) + off, chunk);
+        i += chunk;
+    }
+    return true;
+}
+
+bool pt_write_mem(pid_t pid, uint64_t addr, const void* data, size_t len) {
+    if (len > 32) {
+        struct iovec local_iov{const_cast<void*>(data), len};
+        struct iovec remote_iov{reinterpret_cast<void*>(addr), len};
+        if (process_vm_writev(pid, &local_iov, 1, &remote_iov, 1, 0) == static_cast<ssize_t>(len)) {
+            return true;
+        }
+    }
+    const uint8_t* src = static_cast<const uint8_t*>(data);
+    size_t i = 0;
+    while (i < len) {
+        uint64_t aligned = (addr + i) & ~7ULL;
+        size_t off = static_cast<size_t>((addr + i) - aligned);
+        size_t chunk = std::min(sizeof(long) - off, len - i);
+        long word = 0;
+        if (off != 0 || chunk != sizeof(long)) {
+            errno = 0;
+            word = ptrace(PTRACE_PEEKDATA, pid, reinterpret_cast<void*>(aligned), nullptr);
+            if (word == -1 && errno != 0) return false;
+        }
+        memcpy(reinterpret_cast<uint8_t*>(&word) + off, src + i, chunk);
+        if (ptrace(PTRACE_POKEDATA, pid, reinterpret_cast<void*>(aligned), reinterpret_cast<void*>(word)) != 0) {
+            return false;
+        }
+        i += chunk;
+    }
+    return true;
+}
+
+std::string pt_read_cstr(pid_t pid, uint64_t addr, size_t max_len = 1024) {
+    if (addr == 0) return {};
+    std::string out;
+    out.reserve(64);
+    for (size_t i = 0; i < max_len; i += sizeof(long)) {
+        errno = 0;
+        long word = ptrace(PTRACE_PEEKDATA, pid, reinterpret_cast<void*>(addr + i), nullptr);
+        if (word == -1 && errno != 0) break;
+        const char* p = reinterpret_cast<const char*>(&word);
+        for (size_t j = 0; j < sizeof(long); ++j) {
+            if (p[j] == '\0') return out;
+            out.push_back(p[j]);
+        }
+    }
+    return out;
+}
+
+bool str_starts_with(const std::string& s, const std::string& p) {
+    return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
+}
+
+std::string normalize_guest_path(const std::string& p) {
+    std::vector<std::string> parts;
+    std::istringstream ss(p);
+    std::string seg;
+    while (std::getline(ss, seg, '/')) {
+        if (seg.empty() || seg == ".") continue;
+        if (seg == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else {
+            parts.push_back(seg);
+        }
+    }
+    std::string out = "/";
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) out += "/";
+        out += parts[i];
+    }
+    return out;
+}
+
+bool rootless_should_passthrough(const std::string& p, const std::string& rootfs, const std::string& loader_path) {
+    if (p.empty() || p[0] != '/') return true;
+    if (p == loader_path) return true;
+    if (str_starts_with(p, rootfs)) return true;
+    if (p == "/proc" || str_starts_with(p, "/proc/")) return true;
+    if (p == "/dev" || str_starts_with(p, "/dev/")) return true;
+    if (p == "/sys" || str_starts_with(p, "/sys/")) return true;
+    return false;
+}
+
+std::string resolve_in_rootfs(const std::string& rootfs, const std::string& guest_path, bool follow_final_symlink) {
+    std::string cur = normalize_guest_path(guest_path);
+    for (int depth = 0; depth < 16; ++depth) {
+        std::string host = (cur == "/") ? rootfs : (rootfs + cur);
+        if (!follow_final_symlink) return host;
+        char target[1024];
+        ssize_t n = readlink(host.c_str(), target, sizeof(target) - 1);
+        if (n < 0) return host;
+        target[n] = '\0';
+        std::string link_target(target);
+        if (!link_target.empty() && link_target[0] == '/') {
+            cur = normalize_guest_path(link_target);
+        } else {
+            size_t slash = cur.find_last_of('/');
+            std::string dir = (slash == std::string::npos || slash == 0) ? "/" : cur.substr(0, slash);
+            cur = normalize_guest_path(dir + "/" + link_target);
+        }
+    }
+    return rootfs + cur;
+}
+
+struct RootlessTracee {
+    bool guest_active = false;
+    bool waiting_for_parent = false;
+    uint64_t scratch_base = 0;
+    uint64_t scratch_size = 0;
+    bool in_syscall = false;
+    uint64_t sysno = 0;
+    PtRegs saved_regs{};
+    bool restore_regs = false;
+    bool fake_zero = false;
+    bool fake_uid = false;
+    bool fake_resuid = false;
+    uint64_t resuid_ptrs[3] = {0, 0, 0};
+    bool fix_getcwd = false;
+    uint64_t getcwd_buf = 0;
+    uint64_t getcwd_size = 0;
+    bool emulate_mmap = false;
+    int mmap_orig_fd = -1;
+    uint64_t mmap_orig_len = 0;
+    uint64_t mmap_orig_off = 0;
+};
+
+int run_rootless_ptrace(
+    const std::string& rootfs,
+    const std::string& loader_path,
+    bool guest_root,
+    const std::string& shell_cmd
+) {
+    if (!path_exists(loader_path)) {
+        std::cerr << "rootless: loader binary not found at " << loader_path << "\n";
+        return 126;
+    }
+    std::string init_elf = resolve_in_rootfs(rootfs, "/bin/sh", true);
+    if (!path_exists(init_elf)) {
+        init_elf = resolve_in_rootfs(rootfs, "/bin/busybox", true);
+    }
+    if (!path_exists(init_elf)) {
+        std::cerr << "rootless: neither /bin/sh nor /bin/busybox exists in " << rootfs << "\n";
+        return 127;
+    }
+
+    pid_t child = fork();
+    if (child < 0) {
+        std::cerr << "rootless: fork failed: " << strerror(errno) << "\n";
+        return 1;
+    }
+    if (child == 0) {
+        if (chdir(rootfs.c_str()) != 0) _exit(126);
+        if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) != 0) _exit(126);
+        raise(SIGSTOP);
+        const char* envp[] = {
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME=/root",
+            "PWD=/",
+            "TERM=xterm-256color",
+            guest_root ? "USER=root" : "USER=paradox",
+            nullptr,
+        };
+        const char* argv[] = {
+            loader_path.c_str(),
+            rootfs.c_str(),
+            init_elf.c_str(),
+            guest_root ? "1" : "0",
+            "/bin/sh",
+            "-c",
+            shell_cmd.c_str(),
+            nullptr,
+        };
+        execve(loader_path.c_str(), const_cast<char* const*>(argv), const_cast<char* const*>(envp));
+        _exit(127);
+    }
+
+    int status = 0;
+    waitpid(child, &status, 0);
+    if (!WIFSTOPPED(status)) {
+        return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    }
+
+    long opts = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE | PTRACE_O_TRACEEXEC;
+    ptrace(PTRACE_SETOPTIONS, child, nullptr, reinterpret_cast<void*>(opts));
+    ptrace(PTRACE_SYSCALL, child, nullptr, nullptr);
+
+    std::unordered_map<pid_t, RootlessTracee> tracees;
+    tracees[child] = RootlessTracee{};
+    int final_exit = 0;
+
+    while (!tracees.empty()) {
+        pid_t tid = waitpid(-1, &status, __WALL);
+        if (tid < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            if (tid == child) {
+                final_exit = WIFEXITED(status) ? WEXITSTATUS(status) : (128 + WTERMSIG(status));
+            }
+            tracees.erase(tid);
+            continue;
+        }
+        if (!WIFSTOPPED(status)) continue;
+
+        int sig = WSTOPSIG(status);
+        if (sig == (SIGTRAP | 0x80)) {
+            RootlessTracee& t = tracees[tid];
+            PtRegs regs{};
+            if (!pt_get_regs(tid, regs)) {
+                ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                continue;
+            }
+
+            if (!t.in_syscall) {
+                t.in_syscall = true;
+                t.sysno = pt_get_sysno(regs);
+                t.saved_regs = regs;
+                t.restore_regs = false;
+                t.fake_zero = false;
+                t.fake_uid = false;
+                t.fake_resuid = false;
+                t.fix_getcwd = false;
+                t.emulate_mmap = false;
+
+                uint64_t nr = t.sysno;
+
+                // Loader PRDX handshake: host linker bootstrap complete, enable guest virtualization
+                if (nr == __NR_prctl && pt_get_arg(regs, 0) == kParadoxHandshakePrctl) {
+                    t.scratch_base = pt_get_arg(regs, 1);
+                    t.scratch_size = pt_get_arg(regs, 2);
+                    t.guest_active = true;
+                    pt_set_sysno(tid, regs, -1);
+                    pt_set_regs(tid, regs);
+                    t.fake_zero = true;
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+
+                if (!t.guest_active || t.scratch_base == 0) {
+                    ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+                    continue;
+                }
+
+                uint64_t scratch = t.scratch_base;
+                auto alloc_scratch = [&](size_t bytes) -> uint64_t {
+                    uint64_t aligned = (scratch + 15ULL) & ~15ULL;
+                    if (aligned + bytes > t.scratch_base + t.scratch_size) return 0;
+                    scratch = aligned + bytes;
+                    return aligned;
+                };
+
+                auto rewrite_path_arg = [&](int arg_idx, bool follow_symlink) {
+                    uint64_t ptr = pt_get_arg(regs, arg_idx);
+                    std::string p = pt_read_cstr(tid, ptr);
+                    if (rootless_should_passthrough(p, rootfs, loader_path)) return;
+                    std::string translated = resolve_in_rootfs(rootfs, p, follow_symlink);
+                    uint64_t dst = alloc_scratch(translated.size() + 1);
+                    if (dst != 0 && pt_write_mem(tid, dst, translated.c_str(), translated.size() + 1)) {
+                        pt_set_arg(regs, arg_idx, dst);
+                        t.restore_regs = true;
+                    }
+                };
+
+                if (nr == __NR_openat || nr == __NR_faccessat || nr == __NR_newfstatat ||
+                    nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_fchmodat ||
+                    nr == __NR_mknodat || nr == __NR_utimensat
+#ifdef __NR_faccessat2
+                    || nr == __NR_faccessat2
+#endif
+#ifdef __NR_statx
+                    || nr == __NR_statx
+#endif
+                ) {
+                    bool follow = (nr != __NR_unlinkat && nr != __NR_newfstatat
+#ifdef __NR_statx
+                                   && nr != __NR_statx
+#endif
+                    );
+                    rewrite_path_arg(1, follow);
+                } else if (nr == __NR_readlinkat) {
+                    rewrite_path_arg(1, false);
+                } else if (nr == __NR_chdir || nr == __NR_statfs || nr == __NR_truncate) {
+                    rewrite_path_arg(0, true);
+                } else if (nr == __NR_getcwd) {
+                    t.fix_getcwd = true;
+                    t.getcwd_buf = pt_get_arg(regs, 0);
+                    t.getcwd_size = pt_get_arg(regs, 1);
+                } else if (nr == __NR_mmap) {
+                    uint64_t len = pt_get_arg(regs, 1);
+                    uint64_t prot = pt_get_arg(regs, 2);
+                    uint64_t flags = pt_get_arg(regs, 3);
+                    int fd = static_cast<int>(static_cast<int64_t>(pt_get_arg(regs, 4)));
+                    uint64_t off = pt_get_arg(regs, 5);
+                    // Emulate file-backed PROT_EXEC mmap via anonymous RWX mmap + /proc/tid/fd copy
+                    // so shared libraries (e.g. libapk/libcrypto) obey Android 10-15 W^X app_data_file rules.
+                    if (fd >= 0 && (prot & PROT_EXEC) != 0 && (flags & MAP_ANONYMOUS) == 0 &&
+                        len > 0 && len <= 64ULL * 1024 * 1024) {
+                        t.emulate_mmap = true;
+                        t.mmap_orig_fd = fd;
+                        t.mmap_orig_len = len;
+                        t.mmap_orig_off = off;
+                        pt_set_arg(regs, 2, prot | PROT_READ | PROT_WRITE | PROT_EXEC);
+                        pt_set_arg(regs, 3, (flags & ~static_cast<uint64_t>(MAP_SHARED)) | MAP_PRIVATE | MAP_ANONYMOUS);
+                        pt_set_arg(regs, 4, static_cast<uint64_t>(-1));
+                        pt_set_arg(regs, 5, 0);
+                        t.restore_regs = true;
+                    }
+#ifdef __NR_renameat
+                } else if (nr == __NR_renameat) {
+                    rewrite_path_arg(1, false);
+                    rewrite_path_arg(3, false);
+#endif
+#ifdef __NR_renameat2
+                } else if (nr == __NR_renameat2) {
+                    rewrite_path_arg(1, false);
+                    rewrite_path_arg(3, false);
+#endif
+#ifdef __NR_linkat
+                } else if (nr == __NR_linkat) {
+                    rewrite_path_arg(1, false);
+                    rewrite_path_arg(3, false);
+#endif
+#ifdef __NR_symlinkat
+                } else if (nr == __NR_symlinkat) {
+                    rewrite_path_arg(2, false);
+#endif
+#ifdef __NR_open
+                } else if (nr == __NR_open || nr == __NR_stat || nr == __NR_lstat ||
+                           nr == __NR_access || nr == __NR_mkdir || nr == __NR_unlink) {
+                    rewrite_path_arg(0, nr != __NR_lstat && nr != __NR_unlink);
+#endif
+                } else if (nr == __NR_execve) {
+                    std::string p = pt_read_cstr(tid, pt_get_arg(regs, 0));
+                    if (p != loader_path && !p.empty()) {
+                        std::string host_target = rootless_should_passthrough(p, rootfs, loader_path)
+                            ? p
+                            : resolve_in_rootfs(rootfs, p, true);
+
+                        std::vector<std::string> orig_argv;
+                        uint64_t argv_ptr = pt_get_arg(regs, 1);
+                        for (int i = 0; i < 128 && argv_ptr != 0; ++i) {
+                            uint64_t a = 0;
+                            if (!pt_read_mem(tid, argv_ptr + i * 8ULL, &a, 8) || a == 0) break;
+                            orig_argv.push_back(pt_read_cstr(tid, a));
+                        }
+                        if (orig_argv.empty()) orig_argv.push_back(p);
+
+                        // Handle #! shebang scripts inside rootfs
+                        int sfd = open(host_target.c_str(), O_RDONLY | O_CLOEXEC);
+                        if (sfd >= 0) {
+                            char hdr[128] = {};
+                            ssize_t n = read(sfd, hdr, sizeof(hdr) - 1);
+                            close(sfd);
+                            if (n > 2 && hdr[0] == '#' && hdr[1] == '!') {
+                                std::string line(hdr + 2, static_cast<size_t>(n - 2));
+                                size_t nl = line.find_first_of("\r\n");
+                                if (nl != std::string::npos) line = line.substr(0, nl);
+                                std::istringstream iss(line);
+                                std::string interp, opt;
+                                iss >> interp;
+                                iss >> opt;
+                                if (!interp.empty()) {
+                                    std::vector<std::string> new_orig;
+                                    new_orig.push_back(interp);
+                                    if (!opt.empty()) new_orig.push_back(opt);
+                                    new_orig.push_back(p);
+                                    for (size_t k = 1; k < orig_argv.size(); ++k) new_orig.push_back(orig_argv[k]);
+                                    orig_argv = std::move(new_orig);
+                                    host_target = resolve_in_rootfs(rootfs, interp, true);
+                                }
+                            }
+                        }
+
+                        std::vector<std::string> wrapped = {
+                            loader_path, rootfs, host_target, guest_root ? "1" : "0",
+                        };
+                        for (const auto& s : orig_argv) wrapped.push_back(s);
+
+                        std::vector<uint64_t> ptrs;
+                        for (const auto& s : wrapped) {
+                            uint64_t dst = alloc_scratch(s.size() + 1);
+                            if (dst == 0) break;
+                            pt_write_mem(tid, dst, s.c_str(), s.size() + 1);
+                            ptrs.push_back(dst);
+                        }
+                        uint64_t argv_arr = alloc_scratch((ptrs.size() + 1) * 8ULL);
+                        if (argv_arr != 0 && !ptrs.empty()) {
+                            for (size_t i = 0; i < ptrs.size(); ++i) {
+                                pt_write_mem(tid, argv_arr + i * 8ULL, &ptrs[i], 8);
+                            }
+                            uint64_t zero = 0;
+                            pt_write_mem(tid, argv_arr + ptrs.size() * 8ULL, &zero, 8);
+                            pt_set_arg(regs, 0, ptrs[0]);
+                            pt_set_arg(regs, 1, argv_arr);
+                            pt_set_regs(tid, regs);
+                        }
+                    }
+                } else if (guest_root && (
+                    nr == __NR_getuid || nr == __NR_geteuid || nr == __NR_getgid || nr == __NR_getegid)) {
+                    t.fake_uid = true;
+                } else if (guest_root && (nr == __NR_getresuid || nr == __NR_getresgid)) {
+                    t.fake_resuid = true;
+                    t.resuid_ptrs[0] = pt_get_arg(regs, 0);
+                    t.resuid_ptrs[1] = pt_get_arg(regs, 1);
+                    t.resuid_ptrs[2] = pt_get_arg(regs, 2);
+                } else if (guest_root && (
+                    nr == __NR_setuid || nr == __NR_setgid || nr == __NR_setreuid || nr == __NR_setregid ||
+                    nr == __NR_setresuid || nr == __NR_setresgid || nr == __NR_fchownat || nr == __NR_fchown
+#ifdef __NR_chown
+                    || nr == __NR_chown
+#endif
+#ifdef __NR_lchown
+                    || nr == __NR_lchown
+#endif
+                )) {
+                    pt_set_sysno(tid, regs, -1);
+                    pt_set_regs(tid, regs);
+                    t.fake_zero = true;
+                }
+
+                if (t.restore_regs) {
+                    pt_set_regs(tid, regs);
+                }
+            } else {
+                t.in_syscall = false;
+                bool dirty = false;
+                if (t.restore_regs) {
+                    uint64_t ret = pt_get_ret(regs);
+                    regs = t.saved_regs;
+                    pt_set_ret(regs, ret);
+                    dirty = true;
+                }
+                if (t.fake_uid || t.fake_zero) {
+                    pt_set_ret(regs, 0);
+                    dirty = true;
+                }
+                if (t.fake_resuid && static_cast<int64_t>(pt_get_ret(regs)) == 0) {
+                    uint32_t zero_uid = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        if (t.resuid_ptrs[k] != 0) {
+                            pt_write_mem(tid, t.resuid_ptrs[k], &zero_uid, sizeof(zero_uid));
+                        }
+                    }
+                }
+                if (t.emulate_mmap) {
+                    uint64_t mapped_addr = pt_get_ret(regs);
+                    if (static_cast<int64_t>(mapped_addr) > 0) {
+                        char fd_path[64];
+                        snprintf(fd_path, sizeof(fd_path), "/proc/%d/fd/%d", static_cast<int>(tid), t.mmap_orig_fd);
+                        int src_fd = open(fd_path, O_RDONLY | O_CLOEXEC);
+                        if (src_fd >= 0) {
+                            std::vector<uint8_t> buf(65536);
+                            uint64_t copied = 0;
+                            while (copied < t.mmap_orig_len) {
+                                size_t chunk = static_cast<size_t>(
+                                    std::min<uint64_t>(buf.size(), t.mmap_orig_len - copied));
+                                ssize_t n = pread(src_fd, buf.data(), chunk,
+                                                  static_cast<off_t>(t.mmap_orig_off + copied));
+                                if (n <= 0) break;
+                                pt_write_mem(tid, mapped_addr + copied, buf.data(), static_cast<size_t>(n));
+                                copied += static_cast<uint64_t>(n);
+                            }
+                            close(src_fd);
+                        }
+                    }
+                }
+                if (t.fix_getcwd && static_cast<int64_t>(pt_get_ret(regs)) > 0) {
+                    std::string host_cwd = pt_read_cstr(tid, t.getcwd_buf);
+                    if (str_starts_with(host_cwd, rootfs)) {
+                        std::string guest_cwd = host_cwd.substr(rootfs.size());
+                        if (guest_cwd.empty()) guest_cwd = "/";
+                        if (guest_cwd.size() + 1 <= t.getcwd_size) {
+                            pt_write_mem(tid, t.getcwd_buf, guest_cwd.c_str(), guest_cwd.size() + 1);
+                            pt_set_ret(regs, guest_cwd.size() + 1);
+                            dirty = true;
+                        }
+                    }
+                }
+                if (dirty) pt_set_regs(tid, regs);
+            }
+            ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+        } else if (sig == SIGTRAP && ((status >> 16) != 0)) {
+            int evt = status >> 16;
+            if (evt == PTRACE_EVENT_FORK || evt == PTRACE_EVENT_VFORK || evt == PTRACE_EVENT_CLONE) {
+                unsigned long new_pid = 0;
+                ptrace(PTRACE_GETEVENTMSG, tid, nullptr, &new_pid);
+                if (new_pid > 0) {
+                    pid_t np = static_cast<pid_t>(new_pid);
+                    auto& child_state = tracees[np];
+                    child_state.guest_active = tracees[tid].guest_active;
+                    child_state.scratch_base = tracees[tid].scratch_base;
+                    child_state.scratch_size = tracees[tid].scratch_size;
+                    if (child_state.waiting_for_parent) {
+                        child_state.waiting_for_parent = false;
+                        ptrace(PTRACE_SYSCALL, np, nullptr, nullptr);
+                    }
+                }
+            } else if (evt == PTRACE_EVENT_EXEC) {
+                tracees[tid].guest_active = false;
+                tracees[tid].scratch_base = 0;
+                tracees[tid].restore_regs = false;
+                tracees[tid].fake_uid = false;
+                tracees[tid].fake_zero = false;
+                tracees[tid].fake_resuid = false;
+                tracees[tid].fix_getcwd = false;
+                tracees[tid].emulate_mmap = false;
+            }
+            ptrace(PTRACE_SYSCALL, tid, nullptr, nullptr);
+        } else {
+            if (sig == SIGSTOP && tracees.find(tid) == tracees.end()) {
+                tracees[tid].waiting_for_parent = true;
+                continue;
+            }
+            int forward = (sig == SIGSTOP || sig == SIGTRAP) ? 0 : sig;
+            ptrace(PTRACE_SYSCALL, tid, nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(forward)));
+        }
+    }
+    return final_exit;
+}
+
+#else
+
+int run_rootless_ptrace(const std::string&, const std::string&, bool, const std::string&) {
+    std::cerr << "rootless: 64-bit CPU (ARM64 or x86_64) required for userspace ELF64 virtualization\n";
+    return 126;
+}
+
+#endif
+
+int cmd_exec_rootless(
+    const std::string& instance_dir,
+    const std::string& loader_path,
+    bool guest_root,
+    const std::string& shell_cmd
+) {
+    const std::string rootfs = instance_dir + "/rootfs";
+    if (!is_dir(rootfs)) {
+        std::cerr << "exec-rootless: rootfs not extracted at " << rootfs << "\n";
+        return 2;
+    }
+    return run_rootless_ptrace(rootfs, loader_path, guest_root, shell_cmd);
+}
+
+int cmd_boot_rootless(
+    const std::string& instance_id,
+    const std::string& instance_dir,
+    const std::string& loader_path,
+    bool guest_root
+) {
+    const std::string rootfs = instance_dir + "/rootfs";
+    const std::string run_dir = instance_dir + "/run";
+    mkdirs(run_dir);
+
+    if (!is_dir(rootfs)) {
+        std::cerr << "boot-rootless: rootfs directory missing at " << rootfs << "\n";
+        return 2;
+    }
+    if (!path_exists(loader_path)) {
+        std::cerr << "boot-rootless: libparadox_loader.so missing at " << loader_path << "\n";
+        return 3;
+    }
+
+    // Stop any existing rootless supervisor cleanly before starting fresh
+    cmd_stop(instance_dir, true);
+
+    // Synchronous preflight inside the real guest rootfs to verify execution + read OS identity
+    const std::string log_path = run_dir + "/boot.log";
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 4;
+    pid_t check_pid = fork();
+    if (check_pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        int rc = run_rootless_ptrace(
+            rootfs,
+            loader_path,
+            guest_root,
+            "echo \"GUEST_UID=$(id -u)\"; echo \"GUEST_USER=$(whoami 2>/dev/null || echo unknown)\"; "
+            "if [ -f /etc/os-release ]; then grep -m1 PRETTY_NAME /etc/os-release; fi; uname -a"
+        );
+        _exit(rc);
+    }
+    close(pipefd[1]);
+    std::string preflight_out;
+    char rbuf[512];
+    ssize_t rn;
+    while ((rn = read(pipefd[0], rbuf, sizeof(rbuf))) > 0) {
+        preflight_out.append(rbuf, static_cast<size_t>(rn));
+    }
+    close(pipefd[0]);
+    int check_status = 0;
+    waitpid(check_pid, &check_status, 0);
+    int preflight_rc = WIFEXITED(check_status) ? WEXITSTATUS(check_status) : 1;
+
+    if (preflight_rc != 0 || preflight_out.find("GUEST_UID=") == std::string::npos) {
+        write_text(log_path, "[paradox-vmd] Rootless preflight failed (rc=" + std::to_string(preflight_rc) + ")\n" + preflight_out);
+        std::cerr << "boot-rootless: guest preflight failed (rc=" << preflight_rc << "): " << preflight_out << "\n";
+        return 5;
+    }
+
+    std::ostringstream boot_log;
+    boot_log << "[paradox-vmd] Rootless userspace guest booted (id=" << instance_id
+             << ", host_uid=" << getuid()
+             << ", guest_root=" << (guest_root ? "ON" : "OFF") << ")\n"
+             << "[paradox-vmd] Runtime: ptrace syscall virtualization + W^X-safe libparadox_loader.so\n"
+             << preflight_out;
+    write_text(log_path, boot_log.str());
+
+    // Double-fork a detached session leader so the rootless guest supervisor stays genuinely alive
+    int pid_pipe[2];
+    if (pipe(pid_pipe) != 0) return 6;
+    pid_t outer = fork();
+    if (outer < 0) {
+        close(pid_pipe[0]);
+        close(pid_pipe[1]);
+        return 7;
+    }
+    if (outer == 0) {
+        close(pid_pipe[0]);
+        pid_t sup = fork();
+        if (sup < 0) {
+            pid_t err = -errno;
+            ssize_t w = write(pid_pipe[1], &err, sizeof(err));
+            (void)w;
+            close(pid_pipe[1]);
+            _exit(1);
+        }
+        if (sup > 0) {
+            ssize_t w = write(pid_pipe[1], &sup, sizeof(sup));
+            (void)w;
+            close(pid_pipe[1]);
+            _exit(0);
+        }
+        close(pid_pipe[1]);
+        setsid();
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        int log_fd = open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (log_fd >= 0) {
+            dup2(log_fd, STDOUT_FILENO);
+            dup2(log_fd, STDERR_FILENO);
+            if (log_fd > 2) close(log_fd);
+        }
+        int rc = run_rootless_ptrace(rootfs, loader_path, guest_root, "while true; do sleep 30; done");
+        _exit(rc);
+    }
+
+    close(pid_pipe[1]);
+    pid_t sup_pid = 0;
+    ssize_t pr = read(pid_pipe[0], &sup_pid, sizeof(sup_pid));
+    close(pid_pipe[0]);
+    waitpid(outer, nullptr, 0);
+
+    if (pr != static_cast<ssize_t>(sizeof(sup_pid)) || sup_pid <= 0) {
+        std::cerr << "boot-rootless: failed to spawn detached supervisor\n";
+        return 8;
+    }
+
+    write_text(run_dir + "/init.pid", std::to_string(sup_pid));
+    write_text(run_dir + "/mode", "rootless_ptrace\n");
+
+    usleep(150000);
+    bool alive = (kill(sup_pid, 0) == 0);
+
+    std::string guest_os = "Linux Rootless";
+    size_t pn = preflight_out.find("PRETTY_NAME=");
+    if (pn != std::string::npos) {
+        size_t eol = preflight_out.find('\n', pn);
+        guest_os = preflight_out.substr(pn + 12, eol == std::string::npos ? std::string::npos : (eol - pn - 12));
+        while (!guest_os.empty() && (guest_os.front() == '"' || guest_os.front() == '\'')) guest_os.erase(guest_os.begin());
+        while (!guest_os.empty() && (guest_os.back() == '"' || guest_os.back() == '\'' || guest_os.back() == '\r')) guest_os.pop_back();
+    }
+
+    std::cout << "booted=" << (alive ? 1 : 0) << "\n"
+              << "pid=" << sup_pid << "\n"
+              << "mode=rootless_ptrace\n"
+              << "guest_root=" << (guest_root ? 1 : 0) << "\n"
+              << "guest_os=" << guest_os << "\n";
+    return alive ? 0 : 9;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "Usage: paradox_vmd <probe|boot|status|stop|reset|exec|unsparse> [options]\n";
+        std::cerr << "Usage: paradox_vmd <probe|boot|boot-rootless|status|stop|reset|exec|exec-rootless|unsparse> [options]\n";
         return 1;
     }
 
@@ -1154,6 +2036,7 @@ int main(int argc, char** argv) {
 
     std::string dir;
     std::string exec_cmd;
+    std::string loader_path;
     bool force = false;
     BootArgs boot_args;
 
@@ -1171,6 +2054,8 @@ int main(int argc, char** argv) {
             boot_args.system_img = next();
         } else if (a == "--vendor") {
             boot_args.vendor_img = next();
+        } else if (a == "--loader") {
+            loader_path = next();
         } else if (a == "--ram") {
             boot_args.ram_mb = atoi(next().c_str());
         } else if (a == "--cpu") {
@@ -1191,10 +2076,12 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "boot") return cmd_boot(boot_args);
+    if (cmd == "boot-rootless") return cmd_boot_rootless(boot_args.id, dir, loader_path, boot_args.guest_root);
     if (cmd == "status") return cmd_status(dir);
     if (cmd == "stop") return cmd_stop(dir, force);
     if (cmd == "reset") return cmd_reset(dir);
     if (cmd == "exec") return cmd_exec(dir, exec_cmd);
+    if (cmd == "exec-rootless") return cmd_exec_rootless(dir, loader_path, boot_args.guest_root, exec_cmd);
 
     std::cerr << "Unknown command: " << cmd << "\n";
     return 1;

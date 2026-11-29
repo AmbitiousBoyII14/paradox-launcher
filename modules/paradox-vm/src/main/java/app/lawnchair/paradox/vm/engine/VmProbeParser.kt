@@ -16,6 +16,7 @@
 
 package app.lawnchair.paradox.vm.engine
 
+import app.lawnchair.paradox.vm.model.CompanionAppInfo
 import app.lawnchair.paradox.vm.model.VmHostCapabilities
 
 object VmProbeParser {
@@ -36,15 +37,19 @@ object VmProbeParser {
         rawOutput: String,
         privilegeSource: String,
         vineOsPackage: String?,
+        loaderPresent: Boolean = false,
+        installedCompanions: List<CompanionAppInfo> = emptyList(),
         error: String? = null,
     ): VmHostCapabilities {
         val kv = parseKeyValues(rawOutput)
         if (kv.isEmpty()) {
             return VmHostCapabilities(
                 probed = false,
+                loaderPresent = loaderPresent,
                 privilegeSource = privilegeSource,
                 vineOsInstalled = vineOsPackage != null,
                 vineOsPackage = vineOsPackage,
+                installedCompanions = installedCompanions,
                 probeError = error ?: "Empty probe output",
             )
         }
@@ -83,9 +88,16 @@ object VmProbeParser {
             avfProtectedVmSupported = boolVal("avf_pvm"),
             selinuxEnforcing = boolVal("selinux_enforcing"),
             ashmemExists = boolVal("ashmem_exists"),
+            ptraceOk = boolVal("ptrace_ok"),
+            ptraceErrno = intVal("ptrace_errno", 0),
+            execMemOk = boolVal("execmem_ok"),
+            execMemErrno = intVal("execmem_errno", 0),
+            rwxAnonOk = boolVal("rwx_anon_ok"),
+            loaderPresent = loaderPresent,
             privilegeSource = privilegeSource,
             vineOsInstalled = vineOsPackage != null,
             vineOsPackage = vineOsPackage,
+            installedCompanions = installedCompanions,
             probeError = error,
         )
     }

@@ -97,6 +97,7 @@ import app.lawnchair.paradox.vm.model.RomDownloadState
 import app.lawnchair.paradox.vm.model.VmHostCapabilities
 import app.lawnchair.paradox.vm.model.VmInstance
 import app.lawnchair.paradox.vm.model.VmRomImage
+import app.lawnchair.paradox.vm.model.VmRuntimeMode
 import app.lawnchair.paradox.vm.model.VmRuntimeState
 import app.lawnchair.paradox.vm.model.VmStatus
 import app.lawnchair.paradox.vm.nativebridge.ParadoxVmJni
@@ -128,6 +129,7 @@ fun ParadoxVmScreen(
     }
 
     val activeInstance = instances.firstOrNull { it.id == activeInstanceId } ?: instances.firstOrNull()
+    val bootableRoms = remember(roms) { roms.filter { it.isReady && !it.isUnsupportedProprietary } }
 
     Scaffold(
         modifier = modifier,
@@ -205,12 +207,12 @@ fun ParadoxVmScreen(
                     capabilities = capabilities,
                     instances = instances,
                     runtimeStates = runtimeStates,
-                    hasReadyRom = roms.any { it.isReady },
+                    hasReadyRom = bootableRoms.isNotEmpty(),
                     onCreateClick = {
-                        if (roms.any { it.isReady }) {
+                        if (bootableRoms.isNotEmpty()) {
                             showCreateDialog = true
                         } else {
-                            bannerMessage = "Download or import a ROM image in the ROM Images tab first."
+                            bannerMessage = "Download Alpine Linux ARM64 (Rootless, ~4 MB) or a Waydroid image in the ROM Images tab first."
                             selectedTab = 1
                         }
                     },
@@ -223,6 +225,7 @@ fun ParadoxVmScreen(
 
                 1 -> RomImagesTab(
                     engine = engine,
+                    capabilities = capabilities,
                     roms = roms,
                     downloads = downloads,
                     onStatusMessage = { bannerMessage = it },
@@ -241,7 +244,7 @@ fun ParadoxVmScreen(
 
     if (showCreateDialog) {
         CreateInstanceDialog(
-            readyRoms = roms.filter { it.isReady },
+            readyRoms = bootableRoms,
             capabilities = capabilities,
             onDismiss = { showCreateDialog = false },
             onCreate = { name, rom, ramMb, cpuCores, storageMb, width, height, guestRoot ->
@@ -258,7 +261,7 @@ fun ParadoxVmScreen(
                         guestRootEnabled = guestRoot,
                     ).onSuccess { created ->
                         activeInstanceId = created.id
-                        bannerMessage = "Created instance '${created.name}' (${created.ramMb} MB RAM)."
+                        bannerMessage = "Created '${created.name}' (${created.runtimeMode.name})."
                     }.onFailure { err ->
                         bannerMessage = "Create failed: ${err.message}"
                     }
@@ -299,9 +302,9 @@ private fun InstancesTab(
                         engine.probeHostCapabilities()
                     }
                 },
-                onLaunchVineOs = {
-                    if (!engine.launchVineOsCompanion()) {
-                        onStatusMessage("Unable to launch VineOS companion app.")
+                onLaunchCompanion = { pkg, label ->
+                    if (!engine.launchCompanionApp(pkg)) {
+                        onStatusMessage("Unable to launch $label ($pkg).")
                     }
                 },
             )
@@ -314,7 +317,7 @@ private fun InstancesTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Virtual Android Instances (${instances.size})",
+                    text = "Virtual Instances (${instances.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -337,12 +340,12 @@ private fun InstancesTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "No virtual Android instances created yet",
+                            text = "No virtual instances created yet",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = "1. Open the ROM Images tab to download an official Waydroid ARM64 Android 13 image (or import a local .vrom / .img).\n2. Tap New VM to allocate RAM, CPU, storage, and optional Guest Root.\n3. Boot and manage apps inside the isolated guest.",
+                            text = "1. Open ROM Images and download Alpine Linux 3.21 ARM64 (Rootless, ~4 MB — works without root) or Waydroid Android 13 (requires host root).\n2. Tap New VM to configure RAM, CPU, and optional Guest Root.\n3. Boot and manage packages, apps, or shell inside the isolated guest.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -372,7 +375,7 @@ private fun InstancesTab(
                     onReset = {
                         scope.launch {
                             engine.resetInstance(instance.id)
-                                .onSuccess { onStatusMessage("Reset guest /data and overlay for '${instance.name}'") }
+                                .onSuccess { onStatusMessage("Reset guest workspace for '${instance.name}'") }
                                 .onFailure { onStatusMessage(it.message ?: "Reset failed") }
                         }
                     },
@@ -393,10 +396,11 @@ private fun HostCapabilitiesCard(
     capabilities: VmHostCapabilities,
     guidance: VmResourcePolicy.AllocationGuidance,
     onProbe: () -> Unit,
-    onLaunchVineOs: () -> Unit,
+    onLaunchCompanion: (String, String) -> Unit,
 ) {
     val containerColor = when {
-        capabilities.canBootNativeContainer -> MaterialTheme.colorScheme.primaryContainer
+        capabilities.canBootNativeContainer || capabilities.canBootRootlessLinux ->
+            MaterialTheme.colorScheme.primaryContainer
         capabilities.probed -> MaterialTheme.colorScheme.errorContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
@@ -440,6 +444,7 @@ private fun HostCapabilitiesCard(
                         append("Privilege: ${capabilities.privilegeSource} (uid=${capabilities.uid})\n")
                         append("Host: ${capabilities.arch} | Kernel ${capabilities.kernel} | ${capabilities.cpuCores} cores\n")
                         append("RAM: ${capabilities.availRamMb} MB free / ${capabilities.totalRamMb} MB total | AArch32=${capabilities.supportsAarch32}\n")
+                        append("Rootless: ptrace=${capabilities.ptraceOk}(e=${capabilities.ptraceErrno}) execmem=${capabilities.execMemOk}(e=${capabilities.execMemErrno}) rwx=${capabilities.rwxAnonOk} loader=${capabilities.loaderPresent}\n")
                         append("Container: unshare=${capabilities.unsharePrivOk}(e=${capabilities.unsharePrivErrno}) mount=${capabilities.mountPrivOk}(e=${capabilities.mountPrivErrno}) loop=${capabilities.loopControlOk}(e=${capabilities.loopErrno})\n")
                         append("Android 15 GKI: binderfs=${capabilities.binderFsOk} overlayfs=${capabilities.overlayFsOk} erofs=${capabilities.erofsOk} cgroupv2=${capabilities.cgroupV2}\n")
                         append("Hypervisor: KVM=${capabilities.kvmExists}(rw=${capabilities.kvmRw}) AVF=${capabilities.avfVmSupported} pKVM=${capabilities.avfProtectedVmSupported} userns=${capabilities.unshareUserNsOk}")
@@ -459,13 +464,23 @@ private fun HostCapabilitiesCard(
                 Text(
                     text = guidance.warningMessage,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
                 )
             }
 
-            if (capabilities.vineOsInstalled) {
-                FilledTonalButton(onClick = onLaunchVineOs) {
-                    Text("Open Installed VineOS Companion (${capabilities.vineOsPackage})")
+            if (capabilities.installedCompanions.isNotEmpty()) {
+                Text(
+                    text = "Detected External VM Companions (optional third-party apps):",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(capabilities.installedCompanions, key = { it.packageName }) { companion ->
+                        FilledTonalButton(
+                            onClick = { onLaunchCompanion(companion.packageName, companion.label) },
+                        ) {
+                            Text("Open ${companion.label}")
+                        }
+                    }
                 }
             }
         }
@@ -483,6 +498,11 @@ private fun InstanceCard(
     onDelete: () -> Unit,
 ) {
     val isActive = state.status == VmStatus.RUNNING || state.status == VmStatus.BOOTING
+    val modeLabel = if (instance.runtimeMode == VmRuntimeMode.ROOTLESS_LINUX) {
+        "Rootless Linux (ptrace + W^X loader)"
+    } else {
+        "Android Container (requires host root)"
+    }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -501,7 +521,7 @@ private fun InstanceCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "${instance.romDisplayName} • ${instance.ramMb} MB RAM • ${instance.cpuCores} CPU • ${instance.displayWidth}×${instance.displayHeight}",
+                        text = "${instance.romDisplayName} • $modeLabel",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -520,9 +540,9 @@ private fun InstanceCard(
 
             Text(
                 text = buildString {
-                    append("Guest Root: ${if (instance.guestRootEnabled) "ENABLED (guest container only)" else "Disabled"}")
+                    append("Guest Root: ${if (instance.guestRootEnabled) "ENABLED (guest-isolated only)" else "Disabled"}")
                     if (state.initPid > 0) {
-                        append(" | PID ${state.initPid} | RSS ${state.rssKb / 1024} MB")
+                        append(" | PID ${state.initPid} | RSS ${state.rssKb} KB")
                     }
                     if (state.lastMessage.isNotBlank()) {
                         append("\n${state.lastMessage}")
@@ -566,6 +586,7 @@ private fun InstanceCard(
 @Composable
 private fun RomImagesTab(
     engine: ParadoxVmEngine,
+    capabilities: VmHostCapabilities,
     roms: List<VmRomImage>,
     downloads: Map<String, RomDownloadState>,
     onStatusMessage: (String) -> Unit,
@@ -576,13 +597,14 @@ private fun RomImagesTab(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                onStatusMessage("Importing ROM image into Paradox VM storage…")
+                onStatusMessage("Inspecting & importing ROM image…")
                 engine.romManager.importLocalImage(uri)
                     .onSuccess { imported ->
-                        onStatusMessage("Imported '${imported.displayName}' (${imported.systemSizeBytes / (1024 * 1024)} MB).")
+                        val sizeMb = imported.systemSizeBytes / (1024 * 1024)
+                        onStatusMessage("Ready: '${imported.displayName}' ($sizeMb MB, ${imported.format.name}).")
                     }
                     .onFailure { err ->
-                        onStatusMessage("ROM import failed: ${err.message}")
+                        onStatusMessage("ROM import blocked: ${err.message}")
                     }
             }
         }
@@ -604,24 +626,28 @@ private fun RomImagesTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Android Guest ROM Images",
+                        text = "Guest ROM & Rootfs Catalog",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Download verified ARM64 Waydroid LineageOS 20 (Android 13) container images (VANILLA recommended for 4 GB RAM devices) or import a local .vrom / .zip / .img.",
+                        text = if (capabilities.canBootNativeContainer) {
+                            "Host root detected: both Rootless Alpine Linux ARM64 and Waydroid Android 13 container images can boot natively."
+                        } else {
+                            "Unrooted host detected (uid=${capabilities.uid}): download Alpine Linux ARM64 (~4 MB) to boot genuinely without root. Waydroid Android 13 images require host root (uid 0). Virtual Master proprietary .zip files are encrypted and incompatible."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
                             Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Import .vrom / .img")
+                            Text("Import .tar.gz / .img")
                         }
                         OutlinedButton(onClick = {
                             scope.launch {
                                 engine.romManager.refreshCatalog()
-                                    .onSuccess { onStatusMessage("Refreshed Waydroid ARM64 OTA catalog (${it.size} ROMs).") }
+                                    .onSuccess { onStatusMessage("Refreshed OTA catalog (${it.size} images).") }
                                     .onFailure { onStatusMessage("Catalog refresh failed: ${it.message}") }
                             }
                         }) {
@@ -634,7 +660,15 @@ private fun RomImagesTab(
 
         items(roms, key = { it.id }) { rom ->
             val dl = downloads[rom.id]
-            Card(modifier = Modifier.fillMaxWidth()) {
+            val cardColor = when {
+                rom.isUnsupportedProprietary -> MaterialTheme.colorScheme.errorContainer
+                rom.isRootlessCompatible -> MaterialTheme.colorScheme.secondaryContainer
+                else -> MaterialTheme.colorScheme.surface
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = cardColor),
+            ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -644,11 +678,27 @@ private fun RomImagesTab(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    val totalMb = (rom.systemSizeBytes + rom.vendorSizeBytes) / (1024 * 1024)
+                    val totalBytes = rom.systemSizeBytes + rom.vendorSizeBytes
+                    val sizeLabel = if (totalBytes >= 10L * 1024L * 1024L) {
+                        "${totalBytes / (1024L * 1024L)} MB"
+                    } else {
+                        "${(totalBytes / 1024L).coerceAtLeast(1L)} KB"
+                    }
                     Text(
-                        text = "${rom.variant} • ${rom.arch} • ${totalMb} MB • ${rom.sourceLabel}",
+                        text = "${rom.variant} • ${rom.arch} • $sizeLabel • ${rom.sourceLabel}",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (rom.compatibilityNote.isNotBlank()) {
+                        Text(
+                            text = rom.compatibilityNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (rom.isUnsupportedProprietary) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     if (rom.systemSha256.isNotBlank()) {
                         Text(
                             text = "SHA-256: ${rom.systemSha256.take(24)}…",
@@ -674,9 +724,13 @@ private fun RomImagesTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (rom.isReady) {
                             Text(
-                                text = "Ready on device",
+                                text = if (rom.isUnsupportedProprietary) "Incompatible ROM" else "Ready on device",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (rom.isUnsupportedProprietary) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
                                 modifier = Modifier.align(Alignment.CenterVertically),
                             )
                             Spacer(Modifier.weight(1f))
@@ -693,7 +747,7 @@ private fun RomImagesTab(
                                 enabled = dl?.inProgress != true,
                                 onClick = {
                                     scope.launch {
-                                        engine.romManager.downloadWaydroidRom(rom)
+                                        engine.romManager.downloadRom(rom)
                                             .onSuccess { onStatusMessage("Downloaded & verified '${it.displayName}'.") }
                                             .onFailure { onStatusMessage("Download failed: ${it.message}") }
                                     }
@@ -737,10 +791,19 @@ private fun GuestWorkspaceTab(
     val scope = rememberCoroutineScope()
     val state = runtimeState ?: VmRuntimeState(instance.id)
     val isRunning = state.status == VmStatus.RUNNING
+    val isRootless = instance.runtimeMode == VmRuntimeMode.ROOTLESS_LINUX
 
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by remember(instance.id) { mutableIntStateOf(if (isRootless) 2 else 0) }
     var guestApps by remember(instance.id) { mutableStateOf<List<GuestAppEntry>>(emptyList()) }
-    var shellInput by remember { mutableStateOf("id && uname -a && getprop ro.build.version.release") }
+    var shellInput by remember(instance.id) {
+        mutableStateOf(
+            if (isRootless) {
+                "id && whoami && uname -a && cat /etc/os-release"
+            } else {
+                "id && uname -a && getprop ro.build.version.release"
+            },
+        )
+    }
     var shellOutput by remember(instance.id) { mutableStateOf("") }
     var diagnosticsText by remember(instance.id) { mutableStateOf("") }
 
@@ -782,7 +845,7 @@ private fun GuestWorkspaceTab(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "${state.status} • Guest Root: ${if (instance.guestRootEnabled) "ON" else "OFF"}",
+                    text = "${state.status} • ${if (isRootless) "Rootless Linux" else "Android Container"} • Guest Root: ${if (instance.guestRootEnabled) "ON" else "OFF"}",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -807,8 +870,8 @@ private fun GuestWorkspaceTab(
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val sections = listOf(
-                Triple(0, "Display & Log", Icons.Outlined.Computer),
-                Triple(1, "Guest Apps", Icons.Outlined.Apps),
+                Triple(0, if (isRootless) "Console & Log" else "Display & Log", Icons.Outlined.Computer),
+                Triple(1, if (isRootless) "Linux Packages" else "Guest Apps", Icons.Outlined.Apps),
                 Triple(2, "Guest Shell", Icons.Outlined.Terminal),
                 Triple(3, "Settings", Icons.Outlined.Settings),
             )
@@ -830,36 +893,58 @@ private fun GuestWorkspaceTab(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    GuestSurfaceViewport(
-                        instance = instance,
-                        fbPath = engine.framebufferPath(instance),
-                        isRunning = isRunning,
-                    )
+                    if (isRootless) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Rootless Userspace Runtime Active",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Running genuine ARM64 Linux inside ptrace + anonymous W^X ELF64 loader without host root. Use Guest Shell to run BusyBox/Alpine commands or 'apk update && apk add <pkg>'.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    } else {
+                        GuestSurfaceViewport(
+                            instance = instance,
+                            fbPath = engine.framebufferPath(instance),
+                            isRunning = isRunning,
+                        )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            enabled = isRunning,
-                            onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 4") } },
-                            modifier = Modifier.weight(1f),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Back")
-                        }
-                        OutlinedButton(
-                            enabled = isRunning,
-                            onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 3") } },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Home")
-                        }
-                        OutlinedButton(
-                            enabled = isRunning,
-                            onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 187") } },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Recents")
+                            OutlinedButton(
+                                enabled = isRunning,
+                                onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 4") } },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Back")
+                            }
+                            OutlinedButton(
+                                enabled = isRunning,
+                                onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 3") } },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Home")
+                            }
+                            OutlinedButton(
+                                enabled = isRunning,
+                                onClick = { scope.launch { engine.execInGuest(instance.id, "input keyevent 187") } },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Recents")
+                            }
                         }
                     }
 
@@ -892,11 +977,15 @@ private fun GuestWorkspaceTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            enabled = isRunning,
-                            onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
-                        ) {
-                            Text("Install APK in Guest")
+                        if (!isRootless) {
+                            Button(
+                                enabled = isRunning,
+                                onClick = {
+                                    apkPicker.launch(arrayOf("application/vnd.android.package-archive", "*/*"))
+                                },
+                            ) {
+                                Text("Install APK in Guest")
+                            }
                         }
                         OutlinedButton(
                             enabled = isRunning,
@@ -906,10 +995,15 @@ private fun GuestWorkspaceTab(
                                 }
                             },
                         ) {
-                            Text("Refresh Apps")
+                            Text(if (isRootless) "Refresh apk Packages" else "Refresh Apps")
                         }
                     }
-                    if (!isRunning) {
+                    if (isRootless) {
+                        Text(
+                            text = "Rootless Alpine Linux installs native ARM64 packages via Guest Shell (e.g. 'apk update && apk add curl python3'). Android .apk apps require a rooted Android container.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else if (!isRunning) {
                         Text(
                             text = "Boot the guest instance first to install, list, and launch isolated guest APKs.",
                             style = MaterialTheme.typography.bodySmall,
@@ -926,17 +1020,17 @@ private fun GuestWorkspaceTab(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.label, fontWeight = FontWeight.Medium)
-                                        Text(app.packageName, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                        Text(app.packageName, fontWeight = FontWeight.Medium)
+                                        Text(app.label, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         FilledTonalButton(onClick = {
                                             scope.launch {
                                                 val r = engine.launchGuestApp(instance.id, app.packageName)
-                                                onStatusMessage(r.combinedOutput.ifBlank { "Launched ${app.packageName}" })
+                                                onStatusMessage(r.combinedOutput.ifBlank { "Executed ${app.packageName}" })
                                             }
                                         }) {
-                                            Text("Run")
+                                            Text(if (isRootless) "Info" else "Run")
                                         }
                                         IconButton(onClick = {
                                             scope.launch {
@@ -944,7 +1038,7 @@ private fun GuestWorkspaceTab(
                                                 guestApps = engine.listGuestApps(instance.id)
                                             }
                                         }) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Uninstall")
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove")
                                         }
                                     }
                                 }
@@ -962,7 +1056,15 @@ private fun GuestWorkspaceTab(
                     OutlinedTextField(
                         value = shellInput,
                         onValueChange = { shellInput = it },
-                        label = { Text("Command inside guest container (setns)") },
+                        label = {
+                            Text(
+                                if (isRootless) {
+                                    "Command inside rootless Alpine guest (ptrace + W^X loader)"
+                                } else {
+                                    "Command inside Android container (setns)"
+                                },
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
@@ -983,8 +1085,13 @@ private fun GuestWorkspaceTab(
                                 enabled = isRunning,
                                 onClick = {
                                     scope.launch {
-                                        val r = engine.execInGuest(instance.id, "su -c 'id; cat /system/paradox_guest_root.prop'")
-                                        shellOutput = "[guest-su exit=${r.exitCode}]\n${r.combinedOutput}"
+                                        val testCmd = if (isRootless) {
+                                            "echo \"uid=$(id -u) user=$(whoami)\" && /sbin/apk --version && cat /etc/alpine-release"
+                                        } else {
+                                            "su -c 'id; cat /system/paradox_guest_root.prop'"
+                                        }
+                                        val r = engine.execInGuest(instance.id, testCmd)
+                                        shellOutput = "[guest-root exit=${r.exitCode}]\n${r.combinedOutput}"
                                     }
                                 },
                             ) {
@@ -999,7 +1106,13 @@ private fun GuestWorkspaceTab(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     ) {
                         Text(
-                            text = shellOutput.ifBlank { "Output from guest namespace commands appears here." },
+                            text = shellOutput.ifBlank {
+                                if (isRunning) {
+                                    "Guest is running — tap Execute to run commands inside '${instance.name}'."
+                                } else {
+                                    "Tap Boot above, then Execute to run live commands inside the isolated guest."
+                                }
+                            },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             modifier = Modifier
@@ -1036,7 +1149,7 @@ private fun GuestWorkspaceTab(
                     onReset = {
                         scope.launch {
                             engine.resetInstance(instance.id)
-                                .onSuccess { onStatusMessage("Guest /data and overlay reset cleanly.") }
+                                .onSuccess { onStatusMessage("Guest workspace reset cleanly.") }
                                 .onFailure { onStatusMessage(it.message ?: "Reset failed") }
                         }
                     },
@@ -1180,15 +1293,20 @@ private fun InstanceSettingsPanel(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("1080×1920 Display (720×1280 recommended on 4 GB RAM)", style = MaterialTheme.typography.bodyMedium)
+        if (instance.runtimeMode == VmRuntimeMode.ANDROID_CONTAINER) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "1080×1920 Display (720×1280 recommended on 4 GB RAM)",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                Switch(checked = use1080p, enabled = !isRunning, onCheckedChange = { use1080p = it })
             }
-            Switch(checked = use1080p, enabled = !isRunning, onCheckedChange = { use1080p = it })
         }
 
         Row(
@@ -1197,9 +1315,13 @@ private fun InstanceSettingsPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Guest Root (Container Overlay Only)", fontWeight = FontWeight.Medium)
+                Text("Guest Root (Isolated Guest Only)", fontWeight = FontWeight.Medium)
                 Text(
-                    text = "Installs su inside this guest container's overlay only. Does not modify or root the host device.",
+                    text = if (instance.runtimeMode == VmRuntimeMode.ROOTLESS_LINUX) {
+                        "Virtualizes guest uid=0/gid=0 inside ptrace so apk & root commands work inside Alpine without rooting your host phone."
+                    } else {
+                        "Installs su inside this guest container's overlay only. Does not modify or root the host device."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -1234,16 +1356,21 @@ private fun CreateInstanceDialog(
     val guidance = remember(capabilities.totalRamMb, capabilities.cpuCores) {
         VmResourcePolicy.guidanceForHost(capabilities.totalRamMb, capabilities.cpuCores)
     }
-    var selectedRom by remember { mutableStateOf(readyRoms.firstOrNull()) }
-    var name by remember { mutableStateOf(selectedRom?.displayName ?: "Android Guest") }
+    var selectedRom by remember {
+        mutableStateOf(
+            readyRoms.firstOrNull { it.isRootlessCompatible && !capabilities.canBootNativeContainer }
+                ?: readyRoms.firstOrNull(),
+        )
+    }
+    var name by remember { mutableStateOf(selectedRom?.displayName ?: "Paradox Guest") }
     var ramMb by remember { mutableIntStateOf(guidance.recommendedRamMb) }
     var cpuCores by remember { mutableIntStateOf(guidance.recommendedCpuCores) }
     var storageMb by remember { mutableIntStateOf(4096) }
-    var guestRoot by remember { mutableStateOf(false) }
+    var guestRoot by remember { mutableStateOf(selectedRom?.isRootlessCompatible == true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create Virtual Android Instance") },
+        title = { Text("Create Virtual Machine") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1256,7 +1383,7 @@ private fun CreateInstanceDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("ROM Image", style = MaterialTheme.typography.labelLarge)
+                Text("ROM / Rootfs Image", style = MaterialTheme.typography.labelLarge)
                 readyRoms.forEach { rom ->
                     FilterChip(
                         selected = selectedRom?.id == rom.id,
@@ -1265,6 +1392,13 @@ private fun CreateInstanceDialog(
                             if (name.isBlank()) name = rom.displayName
                         },
                         label = { Text(rom.displayName) },
+                    )
+                }
+                if (selectedRom != null && !selectedRom!!.isRootlessCompatible && !capabilities.canBootNativeContainer) {
+                    Text(
+                        text = "Note: Android container ROMs require host root (uid 0). Select Alpine Linux ARM64 (Rootless) to boot on this unrooted device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Text("RAM: $ramMb MB (Safe max: ${guidance.maxSafeRamMb} MB)", style = MaterialTheme.typography.labelMedium)
@@ -1296,7 +1430,7 @@ private fun CreateInstanceDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Enable Guest Root", fontWeight = FontWeight.Medium)
                         Text(
-                            text = "Guest overlay only (distinct from host root)",
+                            text = "Guest-isolated only (distinct from host root)",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
