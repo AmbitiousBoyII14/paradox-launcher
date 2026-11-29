@@ -92,6 +92,7 @@ import com.android.launcher3.BuildConfig
 import com.android.launcher3.R
 import com.android.launcher3.util.MSDLPlayerWrapper
 import com.google.android.msdl.data.model.MSDLToken
+import app.lawnchair.paradox.ui.preferences.ParadoxPreferencesSection
 
 @Composable
 fun PreferencesDashboard(
@@ -380,4 +381,6 @@ fun openAppInfo(context: Context) {
     val launcherApps = context.getSystemService<LauncherApps>()
     val componentName = ComponentName(context, LawnchairLauncher::class.java)
     launcherApps?.startAppDetailsActivity(componentName, Process.myUserHandle(), null, null)
+        ParadoxPreferencesSection(onNavigateToRootCore = {})
+
 }
