@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +40,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
@@ -67,8 +71,10 @@ import kotlinx.coroutines.launch
 /**
  * Paradox Launcher — RootCore Panel
  *
- * Material You / Pixel-style UI for root management.
- * Only shown when root is available.
+ * Material You / Pixel-style UI supporting:
+ *  - Real Root (uid 0 via libsu / Magisk / KernelSU / APatch / VMOS / VPhoneOS)
+ *  - Shizuku Privileged Shell (uid 2000 via Android Wireless Debugging, no root needed)
+ *  - Standard Shell fallback (uid 10xxx)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,7 +82,8 @@ fun RootCoreScreen(
     modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
 ) {
-    val rootState by RootCore.rootState.collectAsState()
+    val privilegeMode by RootCore.privilegeMode.collectAsState()
+    val diagnostics by RootCore.diagnostics.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Status", "Terminal", "File Manager", "Device Tools", "History")
 
@@ -128,10 +135,10 @@ fun RootCoreScreen(
 
             AnimatedContent(targetState = selectedTab) { tab ->
                 when (tab) {
-                    0 -> StatusTab(rootState)
-                    1 -> TerminalTab()
-                    2 -> FileManagerTab()
-                    3 -> DeviceToolsTab()
+                    0 -> StatusTab(privilegeMode, diagnostics)
+                    1 -> TerminalTab(privilegeMode)
+                    2 -> FileManagerTab(privilegeMode)
+                    3 -> DeviceToolsTab(privilegeMode)
                     4 -> HistoryTab()
                 }
             }
@@ -144,51 +151,198 @@ fun RootCoreScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun StatusTab(rootState: RootCore.RootState) {
-    val granted = rootState == RootCore.RootState.Granted
-    val tint by animateColorAsState(
-        if (granted) Color(0xFF4CAF50) else MaterialTheme.colorScheme.error,
-        label = "root_tint",
-    )
+private fun StatusTab(
+    privilegeMode: RootCore.PrivilegeMode,
+    diagnostics: RootCore.Diagnostics,
+) {
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    var actionFeedback by remember { mutableStateOf("") }
+
+    val targetTint = when (privilegeMode) {
+        RootCore.PrivilegeMode.Root -> Color(0xFF4CAF50)
+        RootCore.PrivilegeMode.ShizukuAdb -> MaterialTheme.colorScheme.primary
+        RootCore.PrivilegeMode.Checking -> MaterialTheme.colorScheme.secondary
+        RootCore.PrivilegeMode.StandardShell -> MaterialTheme.colorScheme.error
+    }
+    val tint by animateColorAsState(targetTint, label = "root_tint")
+
+    val headline = when (privilegeMode) {
+        RootCore.PrivilegeMode.Checking -> "Probing Privileges…"
+        RootCore.PrivilegeMode.Root -> "Root Granted (uid 0)"
+        RootCore.PrivilegeMode.ShizukuAdb -> "Shizuku ADB Active (uid ${diagnostics.activeUid})"
+        RootCore.PrivilegeMode.StandardShell -> "Standard Shell (uid ${diagnostics.activeUid})"
+    }
+
+    val summary = when (privilegeMode) {
+        RootCore.PrivilegeMode.Checking -> "Testing su binary and Shizuku binder…"
+        RootCore.PrivilegeMode.Root -> "Full RootCore features are active (su, SuFile, system mount, reboot, pm/am tools)."
+        RootCore.PrivilegeMode.ShizukuAdb -> "Non-root privileged mode active via Shizuku. Terminal, pm/am package tools, and File Manager are enabled."
+        RootCore.PrivilegeMode.StandardShell -> "No root (su) or Shizuku detected on this environment. Terminal and File Manager still run in standard user mode."
+    }
 
     Column(
         Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
             Modifier
-                .size(80.dp)
+                .size(72.dp)
                 .clip(CircleShape)
-                .background(tint.copy(alpha = 0.12f)),
+                .background(tint.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (granted) Icons.Outlined.CheckCircle else Icons.Outlined.Error,
+                if (privilegeMode == RootCore.PrivilegeMode.Root || privilegeMode == RootCore.PrivilegeMode.ShizukuAdb) {
+                    Icons.Outlined.CheckCircle
+                } else {
+                    Icons.Outlined.Error
+                },
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(36.dp),
             )
         }
 
         Text(
-            if (granted) "Root Granted" else "Root Not Available",
-            style = MaterialTheme.typography.headlineMedium,
+            headline,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = tint,
         )
 
         Text(
-            if (granted) {
-                "RootCore is active. All features are available."
-            } else {
-                "The launcher works normally without root.\nRoot features are hidden."
-            },
+            summary,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = {
+                    refreshing = true
+                    actionFeedback = "Requesting root shell (su)…"
+                    scope.launch {
+                        RootCore.refreshPrivilege(forceResetShell = true)
+                        actionFeedback = RootCore.diagnostics.value.lastNote
+                        refreshing = false
+                    }
+                },
+                enabled = !refreshing,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(if (refreshing) "Checking…" else "Request Root")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    actionFeedback = RootCore.requestShizukuPermission()
+                },
+                enabled = !refreshing,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Grant Shizuku")
+            }
+        }
+
+        if (actionFeedback.isNotBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                ),
+            ) {
+                Text(
+                    text = actionFeedback,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Diagnostics",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Active UID: ${diagnostics.activeUid}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = "Detected su binaries: ${
+                        if (diagnostics.detectedSuPaths.isEmpty()) "none" else diagnostics.detectedSuPaths.joinToString(", ")
+                    }",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    text = "Shizuku binder: ${if (diagnostics.shizukuRunning) "running" else "not running"} (granted: ${diagnostics.shizukuPermissionGranted})",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                )
+                if (diagnostics.lastNote.isNotBlank()) {
+                    Text(
+                        text = "Status: ${diagnostics.lastNote}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        if (privilegeMode == RootCore.PrivilegeMode.StandardShell) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "How to enable privileges",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "• Rooted device or VM (Magisk, KernelSU, APatch, VMOS, VPhoneOS): enable root for Paradox Launcher in your root manager, then tap Request Root.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "• Non-rooted Android 15: install Shizuku, start it with Wireless Debugging, then tap Grant Shizuku for privileged ADB shell & package tools.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -197,11 +351,18 @@ private fun StatusTab(rootState: RootCore.RootState) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun TerminalTab() {
+private fun TerminalTab(privilegeMode: RootCore.PrivilegeMode) {
     val scope = rememberCoroutineScope()
     var command by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
+
+    val modeBanner = when (privilegeMode) {
+        RootCore.PrivilegeMode.Root -> "Mode: root (uid 0)"
+        RootCore.PrivilegeMode.ShizukuAdb -> "Mode: Shizuku ADB shell (uid 2000)"
+        RootCore.PrivilegeMode.Checking -> "Mode: checking…"
+        RootCore.PrivilegeMode.StandardShell -> "Mode: standard shell (non-root)"
+    }
 
     Column(
         Modifier
@@ -209,6 +370,12 @@ private fun TerminalTab() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text(
+            text = modeBanner,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+
         Card(
             Modifier
                 .weight(1f)
@@ -219,7 +386,10 @@ private fun TerminalTab() {
         ) {
             Text(
                 text = output.ifEmpty { "Output will appear here…" },
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
                 color = if (output.isEmpty()) {
@@ -234,7 +404,7 @@ private fun TerminalTab() {
             value = command,
             onValueChange = { command = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Shell command") },
+            label = { Text("Shell command (e.g. id, pm list packages)") },
             singleLine = true,
             enabled = !running,
         )
@@ -245,11 +415,15 @@ private fun TerminalTab() {
                     running = true
                     scope.launch {
                         val result = RootCore.execute(command)
-                        output = if (result.success) result.output else "ERROR:\n${result.output}"
+                        output = if (result.success) {
+                            result.output.ifEmpty { "(exit 0, no output)" }
+                        } else {
+                            "ERROR:\n${result.output}"
+                        }
                         running = false
                     }
                 },
-                enabled = command.isNotBlank() && !running && RootCore.isRooted,
+                enabled = command.isNotBlank() && !running,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Outlined.Terminal, contentDescription = null)
@@ -275,12 +449,12 @@ private fun TerminalTab() {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun FileManagerTab() {
-    val scope = rememberCoroutineScope()
-    var currentPath by remember { mutableStateOf("/") }
+private fun FileManagerTab(privilegeMode: RootCore.PrivilegeMode) {
+    val defaultPath = if (privilegeMode == RootCore.PrivilegeMode.StandardShell) "/sdcard" else "/"
+    var currentPath by remember(defaultPath) { mutableStateOf(defaultPath) }
     var files by remember { mutableStateOf<List<RootCore.RootFileInfo>>(emptyList()) }
 
-    LaunchedEffect(currentPath) {
+    LaunchedEffect(currentPath, privilegeMode) {
         files = RootCore.listFiles(currentPath)
     }
 
@@ -295,6 +469,15 @@ private fun FileManagerTab() {
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(bottom = 8.dp),
         )
+
+        if (files.isEmpty() && currentPath == "/") {
+            Text(
+                text = "Directory not readable without Root or Shizuku. Try /sdcard or enable Root/Shizuku in Status.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
 
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             if (currentPath != "/") {
@@ -376,14 +559,21 @@ private fun FileRow(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun DeviceToolsTab() {
+private fun DeviceToolsTab(privilegeMode: RootCore.PrivilegeMode) {
     val scope = rememberCoroutineScope()
     var feedback by remember { mutableStateOf("") }
+    var targetPackage by remember { mutableStateOf("") }
+    val isRoot = privilegeMode == RootCore.PrivilegeMode.Root
+    val hasPrivileged = isRoot || privilegeMode == RootCore.PrivilegeMode.ShizukuAdb
 
     fun run(block: suspend () -> RootCore.CommandResult) {
         scope.launch {
             val r = block()
-            feedback = if (r.success) "✓ ${r.output.take(120)}" else "✗ ${r.output.take(120)}"
+            feedback = if (r.success) {
+                "✓ ${r.output.ifBlank { "Success" }.take(200)}"
+            } else {
+                "✗ ${r.output.ifBlank { "Failed" }.take(200)}"
+            }
         }
     }
 
@@ -413,23 +603,46 @@ private fun DeviceToolsTab() {
             }
         }
 
-        item { SectionLabel("Mount") }
+        item { SectionLabel("Package Tools (Root or Shizuku)") }
         item {
-            ToolButton("Remount /system RW") { run { RootCore.remountSystemRw() } }
+            OutlinedTextField(
+                value = targetPackage,
+                onValueChange = { targetPackage = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Package name (e.g. com.example.app)") },
+                singleLine = true,
+            )
         }
         item {
-            ToolButton("Remount /system RO") { run { RootCore.remountSystemRo() } }
+            ToolButton(
+                label = "Force Stop Package",
+                enabled = hasPrivileged && targetPackage.isNotBlank(),
+            ) { run { RootCore.forceStop(targetPackage.trim()) } }
+        }
+        item {
+            ToolButton(
+                label = "Clear Package Data",
+                enabled = hasPrivileged && targetPackage.isNotBlank(),
+            ) { run { RootCore.clearPackageData(targetPackage.trim()) } }
         }
 
-        item { SectionLabel("Reboot") }
+        item { SectionLabel("Mount (Root Only)") }
         item {
-            ToolButton("Reboot Normal") { run { RootCore.reboot(RootCore.RebootMode.Normal) } }
+            ToolButton("Remount /system RW", enabled = isRoot) { run { RootCore.remountSystemRw() } }
         }
         item {
-            ToolButton("Reboot Recovery") { run { RootCore.reboot(RootCore.RebootMode.Recovery) } }
+            ToolButton("Remount /system RO", enabled = isRoot) { run { RootCore.remountSystemRo() } }
+        }
+
+        item { SectionLabel("Reboot (Root Only)") }
+        item {
+            ToolButton("Reboot Normal", enabled = isRoot) { run { RootCore.reboot(RootCore.RebootMode.Normal) } }
         }
         item {
-            ToolButton("Reboot Bootloader") { run { RootCore.reboot(RootCore.RebootMode.Bootloader) } }
+            ToolButton("Reboot Recovery", enabled = isRoot) { run { RootCore.reboot(RootCore.RebootMode.Recovery) } }
+        }
+        item {
+            ToolButton("Reboot Bootloader", enabled = isRoot) { run { RootCore.reboot(RootCore.RebootMode.Bootloader) } }
         }
     }
 }
@@ -445,10 +658,14 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-private fun ToolButton(label: String, onClick: () -> Unit) {
+private fun ToolButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
     FilledTonalButton(
         onClick = onClick,
-        enabled = RootCore.isRooted,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
     ) {
@@ -462,8 +679,8 @@ private fun ToolButton(label: String, onClick: () -> Unit) {
 
 @Composable
 private fun HistoryTab() {
-    val scope = rememberCoroutineScope()
-    val records = remember { RootCore.history.reversed() }
+    val rawRecords by RootCore.historyFlow.collectAsState()
+    val records = rawRecords.reversed()
 
     Column(
         Modifier
@@ -483,9 +700,9 @@ private fun HistoryTab() {
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
-            FilledTonalButton(onClick = {
-                scope.launch { RootCore.clearHistory() }
-            }) { Text("Clear") }
+            FilledTonalButton(onClick = { RootCore.clearHistory() }) {
+                Text("Clear")
+            }
         }
 
         Spacer(Modifier.height(8.dp))

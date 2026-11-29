@@ -21,6 +21,8 @@
 -keep,allowshrinking,allowoptimization class app.lawnchair.LawnchairProto$* { *; }
 -keep,allowshrinking,allowoptimization class app.lawnchair.LawnchairApp { *; }
 -keep,allowshrinking,allowoptimization class app.lawnchair.paradox.ParadoxLauncherApp { *; }
+-keep class app.lawnchair.paradox.root.ParadoxShellService { *; }
+-keep interface app.lawnchair.paradox.root.IParadoxShellService { *; }
 -keep,allowshrinking,allowoptimization class app.lawnchair.LawnchairLauncher { *; }
 -keep,allowshrinking,allowoptimization class app.lawnchair.compatlib.** { *; }
 

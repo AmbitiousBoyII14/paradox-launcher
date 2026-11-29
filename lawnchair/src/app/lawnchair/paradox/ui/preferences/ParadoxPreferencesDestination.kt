@@ -27,8 +27,7 @@ import com.google.android.msdl.data.model.MSDLToken
 /**
  * Composable snippet injected into the Lawnchair preferences dashboard.
  *
- * Shows the RootCore card with live root status; on non-rooted devices
- * the card shows a "not available" state without crashing or exposing options.
+ * Shows live RootCore status (Root uid 0, Shizuku ADB uid 2000, or Standard Shell).
  */
 @Composable
 fun ParadoxPreferencesSection(
@@ -36,9 +35,21 @@ fun ParadoxPreferencesSection(
     modifier: Modifier = Modifier,
     isSelected: Boolean = false,
 ) {
-    val rootState by RootCore.rootState.collectAsState()
-    val isRooted = rootState == RootCore.RootState.Granted
+    val privilegeMode by RootCore.privilegeMode.collectAsState()
     val mMSDLPlayerWrapper = MSDLPlayerWrapper.INSTANCE.get(LocalContext.current)
+
+    val subtitle = when (privilegeMode) {
+        RootCore.PrivilegeMode.Checking -> "Checking Root & Shizuku…"
+        RootCore.PrivilegeMode.Root -> "Root access active (uid 0)"
+        RootCore.PrivilegeMode.ShizukuAdb -> "Shizuku privileged shell active (uid 2000)"
+        RootCore.PrivilegeMode.StandardShell -> "Standard shell — tap to request Root or Shizuku"
+    }
+
+    val iconTint = when (privilegeMode) {
+        RootCore.PrivilegeMode.Root -> ParadoxTheme.colorSuccess
+        RootCore.PrivilegeMode.ShizukuAdb -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     PreferenceGroup(
         heading = "Paradox",
@@ -55,9 +66,7 @@ fun ParadoxPreferencesSection(
                 if (isSelected) MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp) else Color.Transparent,
             ),
             description = {
-                Text(
-                    text = if (isRooted) "Root access active" else "Root not available on this device",
-                )
+                Text(text = subtitle)
             },
             startWidget = {
                 Box(
@@ -67,11 +76,7 @@ fun ParadoxPreferencesSection(
                     Icon(
                         imageVector = Icons.Outlined.Security,
                         contentDescription = null,
-                        tint = if (isRooted) {
-                            ParadoxTheme.colorSuccess
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = iconTint,
                         modifier = Modifier.size(24.dp),
                     )
                 }

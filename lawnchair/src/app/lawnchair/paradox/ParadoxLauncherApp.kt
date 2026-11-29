@@ -12,11 +12,7 @@ import kotlinx.coroutines.launch
  *
  * Extends [LawnchairApp] to initialise RootCore asynchronously at startup.
  * Root detection is non-blocking: the launcher UI is available immediately
- * regardless of whether root access is granted.
- *
- * To activate: set `android:name=".paradox.ParadoxLauncherApp"` in
- * AndroidManifest.xml (lawnchair module). The existing Lawnchair manifest
- * already points to [LawnchairApp]; change the class reference there.
+ * regardless of whether root or Shizuku access is granted.
  */
 class ParadoxLauncherApp : LawnchairApp() {
 
@@ -24,7 +20,8 @@ class ParadoxLauncherApp : LawnchairApp() {
 
     override fun onCreate() {
         super.onCreate()
-        // Initialise RootCore off the main thread; root status flows via StateFlow.
+        RootCore.attachContext(this)
+        // Initialise RootCore off the main thread; status flows via StateFlow.
         appScope.launch {
             RootCore.initialise()
         }
