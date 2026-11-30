@@ -722,41 +722,76 @@ private fun RomImagesTab(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (rom.isReady) {
-                            Text(
-                                text = if (rom.isUnsupportedProprietary) "Incompatible ROM" else "Ready on device",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (rom.isUnsupportedProprietary) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                            Spacer(Modifier.weight(1f))
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    engine.romManager.deleteRomFiles(rom)
-                                    onStatusMessage("Removed ROM files for '${rom.displayName}'.")
+                    if (rom.isReady) {
+                        Text(
+                            text = if (rom.isUnsupportedProprietary) "Incompatible ROM" else "Ready on device",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (rom.isUnsupportedProprietary) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!rom.isUnsupportedProprietary) {
+                                FilledTonalButton(
+                                    enabled = dl?.inProgress != true,
+                                    onClick = {
+                                        scope.launch {
+                                            engine.romManager.saveRomToDownloads(rom)
+                                                .onSuccess { onStatusMessage(it) }
+                                                .onFailure { onStatusMessage("Save to Downloads failed: ${it.message}") }
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Save to Downloads")
                                 }
-                            }) {
-                                Text("Remove")
                             }
-                        } else if (rom.systemUrl.isNotBlank()) {
-                            Button(
+                            OutlinedButton(
                                 enabled = dl?.inProgress != true,
                                 onClick = {
                                     scope.launch {
-                                        engine.romManager.downloadRom(rom)
-                                            .onSuccess { onStatusMessage("Downloaded & verified '${it.displayName}'.") }
-                                            .onFailure { onStatusMessage("Download failed: ${it.message}") }
+                                        engine.romManager.deleteRomFiles(rom)
+                                        onStatusMessage("Removed ROM files for '${rom.displayName}'.")
+                                    }
+                                },
+                            ) {
+                                Text("Remove")
+                            }
+                        }
+                    } else if (rom.systemUrl.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = dl?.inProgress != true,
+                                    onClick = {
+                                        scope.launch {
+                                            engine.romManager.downloadRom(rom)
+                                                .onSuccess { onStatusMessage("Downloaded & verified '${it.displayName}'.") }
+                                                .onFailure { onStatusMessage("Download failed: ${it.message}") }
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Download & Verify")
+                                }
+                            }
+                            OutlinedButton(
+                                enabled = dl?.inProgress != true,
+                                onClick = {
+                                    scope.launch {
+                                        engine.romManager.saveRomToDownloads(rom)
+                                            .onSuccess { onStatusMessage(it) }
+                                            .onFailure { onStatusMessage("Save to Downloads failed: ${it.message}") }
                                     }
                                 },
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Download & Verify")
+                                Text("Save to Downloads")
                             }
                         }
                     }

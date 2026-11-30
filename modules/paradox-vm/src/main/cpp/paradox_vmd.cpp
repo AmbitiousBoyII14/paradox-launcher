@@ -1838,23 +1838,80 @@ int run_rootless_ptrace(
                     return aligned;
                 };
 
-                auto rewrite_path_arg = [&](int arg_idx, bool follow_symlink) {
-                    uint64_t ptr = pt_get_arg(regs, arg_idx);
+                auto resolve_guest_at = [&](int dirfd, const std::string& p, bool follow_symlink, bool& need_at_fdcwd) -> std::string {
+                    need_at_fdcwd = false;
+                    if (p.empty()) return {};
+                    if (p[0] == '/') {
+                        if (rootless_should_passthrough(p, rootfs, loader_path)) return {};
+                        return resolve_in_rootfs(rootfs, p, follow_symlink);
+                    }
+                    // Relative path: resolve against tracee's cwd or dirfd when inside rootfs so
+                    // symlinks with absolute targets (e.g. ./id -> /bin/busybox) stay inside rootfs.
+                    char link_path[64];
+                    if (dirfd == AT_FDCWD) {
+                        snprintf(link_path, sizeof(link_path), "/proc/%d/cwd", static_cast<int>(tid));
+                    } else if (dirfd >= 0) {
+                        snprintf(link_path, sizeof(link_path), "/proc/%d/fd/%d", static_cast<int>(tid), dirfd);
+                    } else {
+                        return {};
+                    }
+                    char base_buf[1024];
+                    ssize_t bn = readlink(link_path, base_buf, sizeof(base_buf) - 1);
+                    if (bn <= 0) return {};
+                    base_buf[bn] = '\0';
+                    std::string base(base_buf);
+                    if (!str_starts_with(base, rootfs)) return {};
+                    std::string guest_dir = (base.size() == rootfs.size()) ? "/" : base.substr(rootfs.size());
+                    if (guest_dir.empty() || guest_dir[0] != '/') return {};
+                    std::string full_guest = (guest_dir == "/") ? ("/" + p) : (guest_dir + "/" + p);
+                    std::string resolved = resolve_in_rootfs(rootfs, full_guest, follow_symlink);
+                    std::string direct = base + "/" + p;
+                    if (resolved == direct) return {};
+                    need_at_fdcwd = (dirfd != AT_FDCWD);
+                    return resolved;
+                };
+
+                auto rewrite_at_arg = [&](int dirfd_idx, int path_idx, bool follow_symlink) {
+                    uint64_t ptr = pt_get_arg(regs, path_idx);
+                    if (ptr == 0) return;
                     std::string p = pt_read_cstr(tid, ptr);
-                    if (rootless_should_passthrough(p, rootfs, loader_path)) return;
-                    std::string translated = resolve_in_rootfs(rootfs, p, follow_symlink);
+                    int dirfd = (dirfd_idx >= 0)
+                        ? static_cast<int>(static_cast<int64_t>(pt_get_arg(regs, dirfd_idx)))
+                        : AT_FDCWD;
+                    bool need_at_fdcwd = false;
+                    std::string translated = resolve_guest_at(dirfd, p, follow_symlink, need_at_fdcwd);
+                    if (translated.empty()) return;
                     uint64_t dst = alloc_scratch(translated.size() + 1);
                     if (dst != 0 && pt_write_mem(tid, dst, translated.c_str(), translated.size() + 1)) {
-                        pt_set_arg(regs, arg_idx, dst);
+                        pt_set_arg(regs, path_idx, dst);
+                        if (need_at_fdcwd && dirfd_idx >= 0) {
+                            pt_set_arg(regs, dirfd_idx, static_cast<uint64_t>(static_cast<int64_t>(AT_FDCWD)));
+                        }
                         t.restore_regs = true;
                     }
                 };
 
-                if (nr == __NR_openat || nr == __NR_faccessat || nr == __NR_newfstatat ||
-                    nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_fchmodat ||
-                    nr == __NR_mknodat || nr == __NR_utimensat) {
-                    bool follow = (nr != __NR_unlinkat && nr != __NR_newfstatat);
-                    rewrite_path_arg(1, follow);
+                if (nr == __NR_newfstatat) {
+                    // On ARM64, stat() lowers to newfstatat(dirfd, path, st, 0) while lstat() passes
+                    // AT_SYMLINK_NOFOLLOW. Follow symlinks inside rootfs whenever AT_SYMLINK_NOFOLLOW
+                    // is clear so Alpine applets (/bin/grep -> /bin/busybox, /usr/bin/id -> /bin/busybox)
+                    // resolve inside rootfs instead of escaping to host /.
+                    uint64_t flags = pt_get_arg(regs, 3);
+                    bool follow = ((flags & static_cast<uint64_t>(AT_SYMLINK_NOFOLLOW)) == 0);
+                    rewrite_at_arg(0, 1, follow);
+                } else if (nr == __NR_openat) {
+                    uint64_t flags = pt_get_arg(regs, 2);
+                    bool nofollow = (flags & static_cast<uint64_t>(O_NOFOLLOW)) != 0;
+                    bool creat_excl = (flags & static_cast<uint64_t>(O_CREAT | O_EXCL)) == static_cast<uint64_t>(O_CREAT | O_EXCL);
+                    rewrite_at_arg(0, 1, !nofollow && !creat_excl);
+                } else if (nr == __NR_faccessat || nr == __NR_fchmodat) {
+                    rewrite_at_arg(0, 1, true);
+                } else if (nr == __NR_utimensat) {
+                    uint64_t flags = pt_get_arg(regs, 3);
+                    bool follow = ((flags & static_cast<uint64_t>(AT_SYMLINK_NOFOLLOW)) == 0);
+                    rewrite_at_arg(0, 1, follow);
+                } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_mknodat) {
+                    rewrite_at_arg(0, 1, false);
                 } else if (nr == __NR_readlinkat) {
                     std::string p = pt_read_cstr(tid, pt_get_arg(regs, 1));
                     if (p == "/proc/self/exe") {
@@ -1863,7 +1920,7 @@ int run_rootless_ptrace(
                         t.readlink_size = pt_get_arg(regs, 3);
                         cancel_with_getpid();
                     } else {
-                        rewrite_path_arg(1, false);
+                        rewrite_at_arg(0, 1, false);
                     }
 #ifdef __NR_readlink
                 } else if (nr == __NR_readlink) {
@@ -1874,11 +1931,11 @@ int run_rootless_ptrace(
                         t.readlink_size = pt_get_arg(regs, 2);
                         cancel_with_getpid();
                     } else {
-                        rewrite_path_arg(0, false);
+                        rewrite_at_arg(-1, 0, false);
                     }
 #endif
                 } else if (nr == __NR_chdir || nr == __NR_statfs || nr == __NR_truncate) {
-                    rewrite_path_arg(0, true);
+                    rewrite_at_arg(-1, 0, true);
                 } else if (nr == __NR_getcwd) {
                     t.fix_getcwd = true;
                     t.getcwd_buf = pt_get_arg(regs, 0);
@@ -1905,27 +1962,28 @@ int run_rootless_ptrace(
                     }
 #ifdef __NR_renameat
                 } else if (nr == __NR_renameat) {
-                    rewrite_path_arg(1, false);
-                    rewrite_path_arg(3, false);
+                    rewrite_at_arg(0, 1, false);
+                    rewrite_at_arg(2, 3, false);
 #endif
 #ifdef __NR_renameat2
                 } else if (nr == __NR_renameat2) {
-                    rewrite_path_arg(1, false);
-                    rewrite_path_arg(3, false);
+                    rewrite_at_arg(0, 1, false);
+                    rewrite_at_arg(2, 3, false);
 #endif
 #ifdef __NR_linkat
                 } else if (nr == __NR_linkat) {
-                    rewrite_path_arg(1, false);
-                    rewrite_path_arg(3, false);
+                    bool old_follow = ((pt_get_arg(regs, 4) & static_cast<uint64_t>(AT_SYMLINK_FOLLOW)) != 0);
+                    rewrite_at_arg(0, 1, old_follow);
+                    rewrite_at_arg(2, 3, false);
 #endif
 #ifdef __NR_symlinkat
                 } else if (nr == __NR_symlinkat) {
-                    rewrite_path_arg(2, false);
+                    rewrite_at_arg(1, 2, false);
 #endif
 #ifdef __NR_open
                 } else if (nr == __NR_open || nr == __NR_stat || nr == __NR_lstat ||
                            nr == __NR_access || nr == __NR_mkdir || nr == __NR_unlink) {
-                    rewrite_path_arg(0, nr != __NR_lstat && nr != __NR_unlink);
+                    rewrite_at_arg(-1, 0, nr != __NR_lstat && nr != __NR_unlink);
 #endif
                 } else if (nr == __NR_execve) {
                     std::string p = pt_read_cstr(tid, pt_get_arg(regs, 0));
@@ -1933,9 +1991,11 @@ int run_rootless_ptrace(
                         p = t.guest_exe_path;
                     }
                     if (p != loader_path && !p.empty()) {
-                        std::string host_target = rootless_should_passthrough(p, rootfs, loader_path)
-                            ? p
-                            : resolve_in_rootfs(rootfs, p, true);
+                        bool unused_fdcwd = false;
+                        std::string host_target = resolve_guest_at(AT_FDCWD, p, true, unused_fdcwd);
+                        if (host_target.empty()) {
+                            host_target = p;
+                        }
 
                         std::vector<std::string> orig_argv;
                         uint64_t argv_ptr = pt_get_arg(regs, 1);

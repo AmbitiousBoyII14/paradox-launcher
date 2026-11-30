@@ -16,8 +16,12 @@
 
 package app.lawnchair.paradox.vm.engine
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import app.lawnchair.paradox.vm.model.RomDownloadState
 import app.lawnchair.paradox.vm.model.RomFormat
@@ -711,6 +715,151 @@ class VmRomManager(
             _roms.value = _roms.value.filterNot { it.id == rom.id }
         } else {
             updateRomInList(rom.copy(localSystemPath = null, localVendorPath = null))
+        }
+    }
+
+    /**
+     * Exports a ROM image (downloading & verifying it first if not yet on device) to the user's
+     * public Downloads/ParadoxVM folder via MediaStore.Downloads (API 29+) or public Downloads
+     * directory (API 26-28). Streams in 64 KB chunks so large 1+ GB Android images never OOM.
+     */
+    suspend fun saveRomToDownloads(rom: VmRomImage): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val readyRom = if (rom.isReady) {
+                rom
+            } else {
+                downloadRom(rom).getOrThrow()
+            }
+            val sysPath = readyRom.localSystemPath
+                ?: error("ROM system image is not present on device.")
+            val sysFile = File(sysPath)
+            require(sysFile.exists() && sysFile.length() > 0L) {
+                "ROM file missing at $sysPath"
+            }
+
+            val slug = readyRom.displayName
+                .lowercase()
+                .replace(Regex("[^a-z0-9._-]+"), "-")
+                .trim('-')
+                .ifBlank { readyRom.id }
+
+            val sysFileName = if (readyRom.format == RomFormat.LINUX_ROOTFS_TAR_GZ) {
+                val fromUrl = readyRom.systemUrl.substringAfterLast('/')
+                if (fromUrl.endsWith(".tar.gz") || fromUrl.endsWith(".tgz")) fromUrl else "$slug.tar.gz"
+            } else {
+                val ext = sysFile.extension.ifBlank { "img" }
+                "$slug-system.$ext"
+            }
+            val sysMime = if (sysFileName.endsWith(".gz") || sysFileName.endsWith(".tgz")) {
+                "application/gzip"
+            } else {
+                "application/octet-stream"
+            }
+
+            val vendorFile = readyRom.localVendorPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+            val totalBytes = sysFile.length() + (vendorFile?.length() ?: 0L)
+            var copiedTotal = 0L
+
+            try {
+                setProgress(readyRom.id, "Saving to Downloads/ParadoxVM…", 0L, totalBytes)
+                exportFileToDownloads(sysFile, sysFileName, sysMime) { delta ->
+                    copiedTotal += delta
+                    setProgress(readyRom.id, "Saving $sysFileName…", copiedTotal, totalBytes)
+                }
+
+                val savedNames = mutableListOf(sysFileName)
+                if (vendorFile != null) {
+                    val vndExt = vendorFile.extension.ifBlank { "img" }
+                    val vndFileName = "$slug-vendor.$vndExt"
+                    exportFileToDownloads(vendorFile, vndFileName, "application/octet-stream") { delta ->
+                        copiedTotal += delta
+                        setProgress(readyRom.id, "Saving $vndFileName…", copiedTotal, totalBytes)
+                    }
+                    savedNames += vndFileName
+                }
+
+                clearProgress(readyRom.id)
+                "Saved to Downloads/ParadoxVM/${savedNames.joinToString(" & ")}"
+            } catch (e: Throwable) {
+                _downloads.value = _downloads.value + (
+                    readyRom.id to RomDownloadState(
+                        romId = readyRom.id,
+                        stage = "Save failed",
+                        inProgress = false,
+                        error = e.message ?: e.javaClass.simpleName,
+                    )
+                )
+                throw e
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun exportFileToDownloads(
+        source: File,
+        displayName: String,
+        mimeType: String,
+        onChunkCopied: (Long) -> Unit,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/ParadoxVM")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Failed to create Downloads entry for $displayName")
+            try {
+                resolver.openOutputStream(uri, "w")?.use { out ->
+                    streamCopyWithProgress(source, out, onChunkCopied)
+                } ?: error("Failed to open Downloads output stream for $displayName")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        } else {
+            val downloadsDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "ParadoxVM",
+            )
+            if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+                error("Cannot create ${downloadsDir.absolutePath} (storage permission required on Android 8–9)")
+            }
+            val dest = File(downloadsDir, displayName)
+            dest.outputStream().buffered(BUFFER_SIZE).use { out ->
+                streamCopyWithProgress(source, out, onChunkCopied)
+            }
+        }
+    }
+
+    private fun streamCopyWithProgress(
+        source: File,
+        output: OutputStream,
+        onChunkCopied: (Long) -> Unit,
+    ) {
+        source.inputStream().buffered(BUFFER_SIZE).use { input ->
+            val buf = ByteArray(BUFFER_SIZE)
+            var lastNotify = 0L
+            var pending = 0L
+            var n: Int
+            while (input.read(buf).also { n = it } != -1) {
+                output.write(buf, 0, n)
+                pending += n
+                val now = System.currentTimeMillis()
+                if (now - lastNotify >= 150L) {
+                    onChunkCopied(pending)
+                    pending = 0L
+                    lastNotify = now
+                }
+            }
+            if (pending > 0L) onChunkCopied(pending)
+            output.flush()
         }
     }
 
