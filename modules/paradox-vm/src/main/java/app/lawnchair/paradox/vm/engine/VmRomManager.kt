@@ -785,6 +785,8 @@ class VmRomManager(
                     readyRom.id to RomDownloadState(
                         romId = readyRom.id,
                         stage = "Save failed",
+                        bytesRead = copiedTotal,
+                        totalBytes = totalBytes,
                         inProgress = false,
                         error = e.message ?: e.javaClass.simpleName,
                     )
