@@ -633,17 +633,17 @@ tasks.register("buildParadoxGuestArt") {
         clsDir.deleteDir(); clsDir.mkdirs()
         fwClsDir.deleteDir(); fwClsDir.mkdirs()
 
-        def guestSources = guestSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        def guestSources = fileTree(guestSrc).matching { include "**/*.java" }.files.collect { it.absolutePath }
         if (guestSources.isEmpty()) throw new GradleException("No guest ART sources under " + guestSrc)
 
         exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", clsDir.absolutePath] + guestSources) }
 
-        def dalvikSources = dalvikSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        def dalvikSources = fileTree(dalvikSrc).matching { include "**/*.java" }.files.collect { it.absolutePath }
         if (!dalvikSources.isEmpty() && androidJar.isFile()) {
             exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-cp", androidJar.absolutePath, "-d", clsDir.absolutePath] + dalvikSources) }
         }
 
-        def classFiles = clsDir.walkTopDown().findAll { it.isFile() && it.name.endsWith(".class") }.collect { it.absolutePath }
+        def classFiles = fileTree(clsDir).matching { include "**/*.class" }.files.collect { it.absolutePath }
         def guestJar = new File(outDir, "paradox_guest.jar")
         guestJar.delete()
         def d8cmd = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", guestJar.absolutePath]
@@ -652,10 +652,10 @@ tasks.register("buildParadoxGuestArt") {
         exec { commandLine(d8cmd) }
         if (!guestJar.isFile() || guestJar.length() < 128) throw new GradleException("guest jar not produced")
 
-        def fwSources = fwSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        def fwSources = fileTree(fwSrc).matching { include "**/*.java" }.files.collect { it.absolutePath }
         if (!fwSources.isEmpty()) {
             exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", fwClsDir.absolutePath] + fwSources) }
-            def fwClasses = fwClsDir.walkTopDown().findAll { it.isFile() && it.name.endsWith(".class") }.collect { it.absolutePath }
+            def fwClasses = fileTree(fwClsDir).matching { include "**/*.class" }.files.collect { it.absolutePath }
             def fwJar = new File(outDir, "paradox_android_fw.jar")
             fwJar.delete()
             def d8fw = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", fwJar.absolutePath]
