@@ -63,6 +63,14 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
     var backend by remember { mutableStateOf(LauncherControl.googleBackend(context)) }
     var backendNote by remember { mutableStateOf("") }
 
+    fun refresh(tryMint: Boolean) {
+        busy = true
+        scope.launch {
+            state = withContext(Dispatchers.IO) { LauncherControl.googleState(context, tryMint) }
+            busy = false
+        }
+    }
+
     // v34: microG is installed from a file the user already has. Nothing is downloaded or bundled.
     val microGPick = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -88,14 +96,6 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
         }
     }
     var report by remember { mutableStateOf("") }
-
-    fun refresh(tryMint: Boolean) {
-        busy = true
-        scope.launch {
-            state = withContext(Dispatchers.IO) { LauncherControl.googleState(context, tryMint) }
-            busy = false
-        }
-    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),

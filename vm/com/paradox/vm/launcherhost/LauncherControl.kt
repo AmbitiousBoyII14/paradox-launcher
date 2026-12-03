@@ -21,6 +21,7 @@ import com.paradox.vm.engine.VmRomManager
 import com.paradox.vm.vspace.GmsProvisioner
 import com.paradox.vm.vspace.HostAccountBridge
 import com.paradox.vm.vspace.VirtualAccountManager
+import com.paradox.vm.vspace.VirtualMicroGClient
 import com.paradox.vm.vspace.VirtualSpaceDebugger
 import com.paradox.vm.vspace.VirtualSpaceRuntime
 import java.io.File
@@ -606,7 +607,7 @@ object LauncherControl {
      * Installs a user-supplied microG build into the VM from a file path, then marks it as the
      * back-end. Nothing is downloaded or bundled: the bytes are whatever the user picked.
      */
-    fun installMicroGFromFile(context: Context, apk: File): String {
+    suspend fun installMicroGFromFile(context: Context, apk: File): String {
         val app = context.applicationContext
         return runCatching {
             require(apk.isFile) { "not a file: " + apk.absolutePath }
