@@ -585,8 +585,16 @@ licensee {
 // no assets to plant. Pure javac + d8 from the SDK — no extra plugins, no extra downloads.
 // ---------------------------------------------------------------------------------------------
 def paradoxVmAssetsDir = layout.buildDirectory.dir("generated/paradox-vm-assets")
-def paradoxSdkDir = android.sdkDirectory
-def paradoxCompileSdk = android.compileSdk
+// AGP 9: neither sdkDirectory nor compileSdk is a property of the android extension any more.
+// Resolve them the supported way; both are plain values, safe to capture at configuration time.
+def paradoxSdkDir = new File(System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: "/usr/local/lib/android/sdk")
+if (!paradoxSdkDir.isDirectory()) {
+    def props = new Properties()
+    def localProps = rootProject.file("local.properties")
+    if (localProps.isFile()) { localProps.withInputStream { props.load(it) } }
+    if (props.getProperty("sdk.dir")) paradoxSdkDir = new File(props.getProperty("sdk.dir"))
+}
+def paradoxCompileSdk = 37   // matches the android { compileSdk { release(37) } } above
 
 tasks.register("buildParadoxGuestArt") {
     group = "paradox"
