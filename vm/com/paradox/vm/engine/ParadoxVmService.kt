@@ -15,7 +15,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import app.lawnchair.R
 
 class ParadoxVmService : Service() {
 

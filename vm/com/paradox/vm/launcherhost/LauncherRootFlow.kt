@@ -67,10 +67,11 @@ object LauncherRootFlow {
                 prefs.edit().putBoolean(KEY_ROOTFS_READY, true).apply()
                 val suReady = suInVm(app)
                 last = RootState(true, slots, suReady, vmDir.absolutePath)
+                val suText = if (suReady) "present" else "not yet"
                 VirtualSpaceDebugger.log(
                     TAG,
-                    "root ready: ${vmDir.absolutePath} (native I/O slots=$slots, " +
-                        "su=${if (suReady) "present" else "not yet"})",
+                    "root ready: " + vmDir.absolutePath + " (native I/O slots=" + slots +
+                        ", su=" + suText + ")",
                     app,
                 )
             } catch (t: Throwable) {
