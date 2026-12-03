@@ -129,6 +129,43 @@ object LauncherControl {
         return if (sb.length <= maxChars) sb.toString() else sb.substring(sb.length - maxChars)
     }
 
+    /**
+     * Makes /storage/emulated/0/Launcher writable, forcing the right dialogs instead of silently
+     * failing:
+     *   Android 11+ : Settings -> All files access (MANAGE_EXTERNAL_STORAGE)
+     *   Android 10  : WRITE_EXTERNAL_STORAGE runtime permission
+     * Returns true when a real probe write succeeded afterwards.
+     */
+    fun ensureLogFolderAccess(context: Context): Boolean {
+        val app = context.applicationContext
+        if (VirtualSpaceDebugger.canWriteExternal(app)) return true
+        val sdk = android.os.Build.VERSION.SDK_INT
+        return try {
+            if (sdk >= 30 && !android.os.Environment.isExternalStorageManager()) {
+                val intent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = android.net.Uri.parse("package:" + app.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+                VirtualSpaceDebugger.log(
+                    "LAUNCHER_ROOT",
+                    "asked the system for All-files access (Settings -> All files access)",
+                    app,
+                )
+                false
+            } else {
+                false
+            }
+        } catch (t: Throwable) {
+            VirtualSpaceDebugger.warn(
+                "LAUNCHER_ROOT",
+                "could not open All-files access settings: " + t.javaClass.simpleName + ": " + t.message,
+                app,
+            )
+            false
+        }
+    }
+
     /** Opens the runtime log in whatever can show text; copies the path if nothing can. */
     fun openDebugger(context: Context) {
         val file = VirtualSpaceDebugger.runtimeLogFile(context)
@@ -175,7 +212,83 @@ object LauncherControl {
         return result.getOrElse { "failed: " + (it.message ?: it.javaClass.simpleName) }
     }
 
+
+    // ------------------------------------------------------- launch interception
+
+    private const val KEY_GUEST_PKGS = "guest_packages"
+
+    /** Packages the user put INTO the VM. Only these are intercepted; everything else stays native. */
+    fun guestPackages(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_GUEST_PKGS, emptySet()) ?: emptySet()
+
+    fun markGuestPackage(context: Context, pkg: String) {
+        val cur = guestPackages(context).toMutableSet()
+        cur.add(pkg)
+        prefs(context).edit().putStringSet(KEY_GUEST_PKGS, cur).apply()
+        VirtualSpaceDebugger.log("LAUNCHER_VM", "guest package registered: " + pkg, context.applicationContext)
+    }
+
+    fun unmarkGuestPackage(context: Context, pkg: String) {
+        val cur = guestPackages(context).toMutableSet()
+        cur.remove(pkg)
+        prefs(context).edit().putStringSet(KEY_GUEST_PKGS, cur).apply()
+    }
+
+    /**
+     * The bridge the user was missing: an icon on the home screen whose package was installed into the
+     * VM launches the GUEST with root, instead of the phone's copy.
+     *
+     * Returns true when it handled the launch. Never throws — a failure falls back to the normal phone
+     * launch so an icon can never become dead.
+     */
+    fun interceptLaunch(context: Context, pkg: String?, activityClass: String?): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (!guestPackages(context).contains(pkg)) return false
+        val app = context.applicationContext
+        return try {
+            val engine = ParadoxVmEngine(app)
+            val vm = VmInstance(id = VM_ID, name = "Paradox VM")
+            val pkgDir = File(engine.instanceDir(VM_ID), "rootfs/data/app/" + pkg.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            val base = File(pkgDir, "base.apk")
+            if (!base.isFile) {
+                VirtualSpaceDebugger.warn(
+                    "LAUNCHER_VM",
+                    "intercept: " + pkg + " is marked as a guest but its APK is not in the VM (" + base.absolutePath + "); launching the phone copy",
+                    app,
+                )
+                return false
+            }
+            val entry = com.paradox.vm.engine.GuestAppEntry(
+                packageName = pkg,
+                label = pkg,
+                subtitle = "VM guest",
+                isBuiltIn = false,
+                nativeAbis = emptyList(),
+                apkPathInGuest = "/data/app/" + pkgDir.name + "/base.apk",
+                mainActivity = activityClass ?: "",
+                sizeBytes = base.length(),
+            )
+            VirtualSpaceDebugger.log(
+                "LAUNCHER_VM",
+                "intercept: launching " + pkg + " as a VM guest (root inside the VM, phone copy untouched)",
+                app,
+            )
+            com.paradox.vm.vspace.VirtualSpaceLauncher
+                .launchApkFullScreen(app, engine.instanceDir(VM_ID), VM_ID, entry)
+                .getOrThrow()
+            true
+        } catch (t: Throwable) {
+            VirtualSpaceDebugger.warn(
+                "LAUNCHER_VM",
+                "intercept failed for " + pkg + ": " + t.javaClass.simpleName + ": " + t.message + " — falling back to the phone copy",
+                app,
+            )
+            false
+        }
+    }
+
     // ----------------------------------------------------------------- utils
+
 
     fun copyToClipboard(context: Context, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return

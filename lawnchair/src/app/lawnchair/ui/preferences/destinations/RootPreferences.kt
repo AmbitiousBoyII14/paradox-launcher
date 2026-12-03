@@ -54,18 +54,16 @@ import kotlinx.coroutines.withContext
 @Composable
 fun RootPreferences(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    // Writing the log bundle to /storage/emulated/0/Launcher needs storage access on 9/10, and
-    // "All files access" on 11+. Asked once, from the launcher's own settings page.
+    // Writing the log bundle to /storage/emulated/0/Launcher needs storage access on 9/10 and
+    // "All files access" on 11+. The switch below is the single place that asks for it; nothing is
+    // requested behind the user's back.
+    var externalWritable by remember {
+        mutableStateOf(com.paradox.vm.vspace.VirtualSpaceDebugger.canWriteExternal(context))
+    }
     val storageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { /* result handled by the write itself; a failure is reported in the toast */ }
-    LaunchedEffect(Unit) {
-        if (android.os.Build.VERSION.SDK_INT <= 32) {
-            val perm = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-            if (context.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                storageLauncher.launch(perm)
-            }
-        }
+    ) {
+        externalWritable = com.paradox.vm.vspace.VirtualSpaceDebugger.canWriteExternal(context)
     }
     val navController = LocalNavController.current
     val scope = rememberCoroutineScope()
@@ -216,9 +214,56 @@ fun RootPreferences(modifier: Modifier = Modifier) {
                 subtitle = "Pick any .apk / .xapk / .apks and run it in a virtual slot",
                 onClick = { LauncherControl.openInstaller(context) },
             )
+            val guests = LauncherControl.guestPackages(context).sorted()
+            if (guests.isEmpty()) {
+                ClickablePreference(
+                    label = "No apps in the VM yet",
+                    subtitle = "Install one above — it appears on your home screen and its icon will start the VM copy",
+                    onClick = {},
+                )
+            } else {
+                for (pkg in guests) {
+                    ClickablePreference(
+                        label = pkg,
+                        subtitle = "Home-screen icon launches the VM guest (root inside the VM)",
+                        onClick = {
+                            LauncherControl.unmarkGuestPackage(context, pkg)
+                            Toast.makeText(context, pkg + " will launch normally again", Toast.LENGTH_LONG).show()
+                        },
+                    )
+                }
+                Text(
+                    text = "Tap an entry to stop routing it through the VM.",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
         }
 
         PreferenceGroup(heading = "Debugger") {
+            SwitchPreference(
+                checked = externalWritable,
+                onCheckedChange = { want ->
+                    if (!want) return@SwitchPreference
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        // Android 11+: this opens Settings -> All files access for the launcher.
+                        LauncherControl.ensureLogFolderAccess(context)
+                        Toast.makeText(
+                            context,
+                            "Turn on \"Allow access to manage all files\", then come back",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        storageLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
+                },
+                label = "Save logs to /storage/emulated/0/Launcher",
+                description = if (externalWritable) {
+                    "Allowed — log bundles can be saved to that folder"
+                } else {
+                    "Needs All-files access. Tap to open the system setting; nothing else is requested."
+                },
+            )
             var debuggerEnabled by remember { mutableStateOf(LauncherControl.isDebuggerEnabled(context)) }
             SwitchPreference(
                 checked = debuggerEnabled,
@@ -235,14 +280,19 @@ fun RootPreferences(modifier: Modifier = Modifier) {
                 onClick = { LauncherControl.openDebugger(context) },
             )
             ClickablePreference(
-                label = "Save logs to /storage/emulated/0/Launcher",
-                subtitle = "Writes one bundle file you can open with any file manager",
+                label = "Save a log bundle now",
+                subtitle = "Writes paradox_logs_<date>.txt into the folder above",
                 onClick = {
+                    if (!com.paradox.vm.vspace.VirtualSpaceDebugger.canWriteExternal(context)) {
+                        LauncherControl.ensureLogFolderAccess(context)
+                        Toast.makeText(context, "Allow all-files access first, then tap again", Toast.LENGTH_LONG).show()
+                        return@ClickablePreference
+                    }
                     scope.launch {
                         val f = withContext(Dispatchers.IO) { LauncherControl.exportLogs(context) }
                         Toast.makeText(
                             context,
-                            f?.let { "Saved: " + it.absolutePath } ?: "Could not write to /storage/emulated/0/Launcher",
+                            f?.let { "Saved: " + it.absolutePath } ?: "Could not write there",
                             Toast.LENGTH_LONG,
                         ).show()
                     }

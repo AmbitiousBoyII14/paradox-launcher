@@ -472,6 +472,21 @@ public interface ActivityContext extends SavedStateRegistryOwner {
         if (isShortcut && !WIDGETS_ENABLED) {
             return null;
         }
+        // Paradox VM graft: if this package was installed into the VM, launch the GUEST (which runs
+        // with root inside the VM) instead of the phone's copy. Only packages the user explicitly put
+        // in the VM are intercepted, and any failure falls through to the normal launch below.
+        try {
+            android.content.ComponentName guestCn = intent.getComponent();
+            String guestPkg = guestCn != null ? guestCn.getPackageName() : intent.getPackage();
+            if (guestPkg != null
+                    && com.paradox.vm.launcherhost.LauncherControl.INSTANCE.interceptLaunch(
+                            context, guestPkg, guestCn != null ? guestCn.getClassName() : null)) {
+                return null;
+            }
+        } catch (Throwable ignored) {
+            // never break a launch because of the VM
+        }
+
         ActivityOptionsWrapper options = v != null ? getActivityLaunchOptions(v, item)
                 : makeDefaultActivityOptions(item != null && item.animationType == DEFAULT_NO_ICON
                         ? SPLASH_SCREEN_STYLE_SOLID_COLOR : -1 /* SPLASH_SCREEN_STYLE_UNDEFINED */);

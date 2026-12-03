@@ -100,6 +100,9 @@ class LauncherVmInstallActivity : Activity() {
                         friendlyLabel = label,
                         displayNameHint = label,
                     ).getOrThrow()
+                    // Register it so its home-screen icon launches the GUEST from now on, not the
+                    // phone copy. This is the bridge the icons were missing.
+                    LauncherControl.markGuestPackage(ctx, entry.packageName)
                     val vmDir = engine.instanceDir(VM_ID)
                     VirtualSpaceLauncher.launchApkFullScreen(ctx, vmDir, VM_ID, entry).getOrThrow()
                     entry.label

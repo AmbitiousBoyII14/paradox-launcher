@@ -80,12 +80,27 @@ object VirtualSpaceDebugger {
         return File(base, "logs").apply { mkdirs() }
     }
 
-    /** Public, user-visible log folder: /storage/emulated/0/Launcher */
+    /**
+     * Public, user-visible log folder: /storage/emulated/0/Launcher
+     *
+     * Only returned when a write actually succeeds. `canWrite()` lies under scoped storage — it reports
+     * true and then the write throws — so we probe with a real file and fall back to the private dir.
+     */
     fun externalLogsDir(context: Context): File? = runCatching {
         val dir = File(Environment.getExternalStorageDirectory(), "Launcher")
         if (!dir.exists()) dir.mkdirs()
-        if (dir.isDirectory && dir.canWrite()) dir else null
+        if (!dir.isDirectory) return@runCatching null
+        val probe = File(dir, ".paradox_write_probe")
+        val ok = runCatching {
+            probe.writeText("ok")
+            probe.delete()
+            true
+        }.getOrDefault(false)
+        if (ok) dir else null
     }.getOrNull()
+
+    /** True when the public folder is genuinely writable right now. */
+    fun canWriteExternal(context: Context): Boolean = externalLogsDir(context) != null
 
     /** The app-private copies, which guests also write to. */
     fun privateLogsDir(context: Context): File =
