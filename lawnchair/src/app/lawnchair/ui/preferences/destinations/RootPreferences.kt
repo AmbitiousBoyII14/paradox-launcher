@@ -40,7 +40,9 @@ import app.lawnchair.ui.preferences.components.controls.ClickablePreference
 import app.lawnchair.ui.preferences.components.controls.SwitchPreference
 import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
 import app.lawnchair.ui.preferences.components.layout.PreferenceLayout
+import app.lawnchair.ui.preferences.navigation.GoogleBridge as GoogleBridgeRoute
 import app.lawnchair.ui.preferences.navigation.RootTerminal as RootTerminalRoute
+import app.lawnchair.ui.preferences.navigation.VmGuest
 import app.lawnchair.ui.preferences.navigation.VmRoot as VmRootRoute
 import com.paradox.vm.launcherhost.LauncherControl
 import com.paradox.vm.launcherhost.LauncherProvisioner
@@ -208,32 +210,50 @@ fun RootPreferences(modifier: Modifier = Modifier) {
             }
         }
 
+        PreferenceGroup(heading = "Google") {
+            val googleState = LauncherControl.googleState(context)
+            ClickablePreference(
+                label = "Link Google to the VM",
+                subtitle = googleState.headline,
+                onClick = { navController.navigate(route = GoogleBridgeRoute) },
+            )
+            if (googleState.importedPackages.isEmpty()) {
+                Text(
+                    text = "No Google packages in the VM yet — guests fall back to microG, which cannot " +
+                        "produce the server-signed ID token most games verify.",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+
         PreferenceGroup(heading = "Guests") {
             ClickablePreference(
                 label = "Install an APK into the VM",
-                subtitle = "Pick any .apk / .xapk / .apks and run it in a virtual slot",
+                subtitle = "Its own file browser — pick an .apk / .xapk / .apks and it installs and " +
+                    "launches inside the VM",
                 onClick = { LauncherControl.openInstaller(context) },
             )
-            val guests = LauncherControl.guestPackages(context).sorted()
-            if (guests.isEmpty()) {
+            val rows = LauncherControl.guestRows(context)
+            if (rows.isEmpty()) {
                 ClickablePreference(
                     label = "No apps in the VM yet",
-                    subtitle = "Install one above — it appears on your home screen and its icon will start the VM copy",
+                    subtitle = "Install one above — it appears on your home screen and its icon will " +
+                        "start the VM copy",
                     onClick = {},
                 )
             } else {
-                for (pkg in guests) {
+                for (row in rows) {
                     ClickablePreference(
-                        label = pkg,
-                        subtitle = "Home-screen icon launches the VM guest (root inside the VM)",
-                        onClick = {
-                            LauncherControl.unmarkGuestPackage(context, pkg)
-                            Toast.makeText(context, pkg + " will launch normally again", Toast.LENGTH_LONG).show()
-                        },
+                        label = row.label,
+                        subtitle = humanSize(row.sizeBytes) +
+                            (if (row.baseApkExists) "" else " · MISSING on disk") +
+                            (if (row.routedThroughVm) " · routed through the VM" else " · phone copy opens"),
+                        onClick = { navController.navigate(route = VmGuest(pkg = row.packageName)) },
                     )
                 }
                 Text(
-                    text = "Tap an entry to stop routing it through the VM.",
+                    text = "Tap an app to launch it, stop routing it, or remove it from the VM.",
                     fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
@@ -311,4 +331,10 @@ fun RootPreferences(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+private fun humanSize(bytes: Long): String = when {
+    bytes >= 1048576 -> String.format("%.1f MB", bytes / 1048576.0)
+    bytes >= 1024 -> String.format("%d KB", bytes / 1024)
+    else -> "$bytes B"
 }

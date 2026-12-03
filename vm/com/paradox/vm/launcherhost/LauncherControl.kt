@@ -18,6 +18,8 @@ import android.widget.Toast
 import com.paradox.vm.engine.ParadoxVmEngine
 import com.paradox.vm.engine.VmInstance
 import com.paradox.vm.engine.VmRomManager
+import com.paradox.vm.vspace.GmsProvisioner
+import com.paradox.vm.vspace.HostAccountBridge
 import com.paradox.vm.vspace.VirtualSpaceDebugger
 import com.paradox.vm.vspace.VirtualSpaceRuntime
 import java.io.File
@@ -338,6 +340,175 @@ object LauncherControl {
             // instead, because that is exactly the symptom the user reported.
             true
         }
+    }
+
+    // ------------------------------------------------------------ google bridge
+
+    /**
+     * Root -> Google. Everything a game needs to "kick on" Google sign-in, in one object, with an
+     * honest verdict instead of a hopeful one.
+     *
+     * The chain is deliberately phone-sided: nothing about Google is bundled, downloaded or faked.
+     *
+     *   1. Which Google account? The ROM (vivo in the reports) hides the account list from non-system
+     *      apps, so the only lawful path is the system account chooser, which the user drives.
+     *   2. Is the bridge on? If not, every guest sees an empty account store — that alone is why
+     *      "Continue with Google" does nothing.
+     *   3. Are the phone's Google packages visible? Without the <queries> entries and without the
+     *      packages actually being imported into the VM, a guest's bind to Play Services resolves to
+     *      nothing, which reads as a hang.
+     *   4. Can the phone mint a real token for that account? This is the layer that decides sign-in:
+     *      microG in the VM can hand out access tokens, but only the phone can produce the Google
+     *      -signed ID token a game server verifies.
+     *
+     * The result says which of those four is the blocker, so the page never claims "Google works"
+     * when it only means "a binder was resolved".
+     */
+    data class GoogleState(
+        val bridgeEnabled: Boolean,
+        val pinnedAccount: String?,
+        val visibleAccounts: List<String>,
+        val accountProblem: String?,
+        val importedPackages: List<String>,
+        val tokenOk: Boolean,
+        val tokenProblem: String?,
+        val guestCount: Int,
+    ) {
+        val headline: String
+            get() = when {
+                !bridgeEnabled -> "Google bridge is off — guests have no account to sign in with"
+                pinnedAccount == null -> "No Google account linked yet"
+                !tokenOk && tokenProblem != null -> "Account linked, but this phone would not mint a token"
+                tokenOk -> "Linked as " + pinnedAccount + " — guests can request Google sign-in"
+                else -> "Account linked: " + pinnedAccount
+            }
+    }
+
+    fun isGoogleBridgeEnabled(context: Context): Boolean = HostAccountBridge.isEnabled(context)
+
+    fun setGoogleBridgeEnabled(context: Context, enabled: Boolean) {
+        HostAccountBridge.setEnabled(context, enabled)
+        VirtualSpaceDebugger.log("LAUNCHER_VM", "Google bridge " + (if (enabled) "ENABLED" else "DISABLED"), context.applicationContext)
+    }
+
+    fun pinnedGoogleAccount(context: Context): String? = HostAccountBridge.getPinnedAccount(context)
+
+    fun clearPinnedGoogleAccount(context: Context) = HostAccountBridge.clearPinnedAccount(context)
+
+    /** The system account chooser. The user picks; we only store the name they picked. */
+    fun buildGoogleAccountPickerIntent(context: Context): Intent =
+        HostAccountBridge.buildAccountPickerIntent(context)
+
+    fun onGoogleAccountPicked(context: Context, resultCode: Int, data: Intent?): String? {
+        val name = HostAccountBridge.onPickerResult(context, resultCode, data)
+        if (name != null) {
+            VirtualSpaceDebugger.log("LAUNCHER_VM", "Google account linked: " + name, context.applicationContext)
+        }
+        return name
+    }
+
+    /** Probes probe + token mint + imported packages in one go. Blocking; call it off the main thread. */
+    fun googleState(context: Context, tryMint: Boolean = false): GoogleState {
+        val app = context.applicationContext
+        val enabled = HostAccountBridge.isEnabled(app)
+        val probe = HostAccountBridge.probe(app)
+        val pinned = probe.accounts.firstOrNull()
+        val rootfs = LauncherProvisioner.rootfs(app)
+        val imported = runCatching { GmsProvisioner.presentPackages(rootfs) }.getOrDefault(emptyList())
+        var tokenOk = false
+        var tokenProblem: String? = null
+        if (enabled && pinned != null && tryMint) {
+            val res = HostAccountBridge.fetchToken(app, pinned, HostAccountBridge.defaultTokenType())
+            tokenOk = !res.token.isNullOrBlank()
+            tokenProblem = if (tokenOk) null else res.problem
+        }
+        return GoogleState(
+            bridgeEnabled = enabled,
+            pinnedAccount = pinned,
+            visibleAccounts = probe.accounts,
+            accountProblem = probe.problem,
+            importedPackages = imported,
+            tokenOk = tokenOk,
+            tokenProblem = tokenProblem,
+            guestCount = guestPackages(app).size,
+        )
+    }
+
+    /**
+     * Pulls the phone's own Google packages into the VM. NOT bundled, NOT downloaded: the bytes come
+     * from the packages already installed on this device, and are re-signed by the VM at load time.
+     */
+    fun importGoogleFromPhone(context: Context): String {
+        val app = context.applicationContext
+        val rootfs = LauncherProvisioner.rootfs(app)
+        val results = GmsProvisioner.importFromHost(app, rootfs)
+        val text = GmsProvisioner.describe(results)
+        VirtualSpaceDebugger.log("LAUNCHER_VM", "Google import from phone: " + text.replace('\n', ' '), app)
+        return text
+    }
+
+    /** One-line, per-guess verdict for the guest on screen right now. */
+    fun googleCapabilityText(context: Context): String {
+        val app = context.applicationContext
+        val st = googleState(app, tryMint = false)
+        val backend = if (st.importedPackages.isEmpty()) "microG only" else "phone GMS back-end"
+        return st.headline + " · backend: " + backend + " · imported: " + st.importedPackages.size
+    }
+
+    // --------------------------------------------------------------- guests UI
+
+    /** Every guest in the VM, with what the user needs to see about it. */
+    data class GuestRow(
+        val packageName: String,
+        val label: String,
+        val sizeBytes: Long,
+        val baseApkExists: Boolean,
+        val versionName: String,
+        val mainActivity: String,
+        val routedThroughVm: Boolean,
+    )
+
+    fun guestRows(context: Context): List<GuestRow> {
+        val app = context.applicationContext
+        val engine = runCatching { ParadoxVmEngine(app) }.getOrNull() ?: return emptyList()
+        val vmDir = runCatching { engine.instanceDir(VM_ID) }.getOrNull() ?: return emptyList()
+        val appsDir = File(vmDir, "rootfs/data/app")
+        val routed = guestPackages(app)
+        val rows = mutableListOf<GuestRow>()
+        appsDir.listFiles()?.sortedBy { it.name }?.forEach { dir ->
+            if (!dir.isDirectory) return@forEach
+            val base = File(dir, "base.apk")
+            // A guest's directory name is the sanitized package name; prefer the recorded one.
+            val pkg = routed.firstOrNull { it.replace(Regex("[^A-Za-z0-9._-]"), "_") == dir.name } ?: dir.name
+            rows += GuestRow(
+                packageName = pkg,
+                label = runCatching {
+                    app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg),
+                sizeBytes = base.length() + (dir.listFiles()?.sumOf { if (it.name == "base.apk") 0L else it.length() } ?: 0L),
+                baseApkExists = base.isFile,
+                versionName = "",
+                mainActivity = "",
+                routedThroughVm = routed.contains(pkg) || routed.contains(dir.name),
+            )
+        }
+        return rows
+    }
+
+    /** Removes a guest from the VM and stops routing its icon through the VM. */
+    fun removeGuest(context: Context, pkg: String): Boolean {
+        val app = context.applicationContext
+        val result = runCatching {
+            val engine = ParadoxVmEngine(app)
+            val dir = File(engine.instanceDir(VM_ID), "rootfs/data/app/" + pkg.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            var deleted = 0
+            dir.listFiles()?.forEach { f -> if (f.delete()) deleted++ }
+            dir.delete()
+            deleted > 0
+        }.getOrDefault(false)
+        unmarkGuestPackage(app, pkg)
+        VirtualSpaceDebugger.log("LAUNCHER_VM", "guest removed from the VM: " + pkg + " (deleted=" + result + ")", app)
+        return result
     }
 
     // ----------------------------------------------------------------- utils

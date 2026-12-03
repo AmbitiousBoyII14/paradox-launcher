@@ -42,8 +42,10 @@ import app.lawnchair.ui.preferences.destinations.GesturePreferences
 import app.lawnchair.ui.preferences.destinations.HiddenAppsPreferences
 import app.lawnchair.ui.preferences.destinations.HomeScreenGridPreferences
 import app.lawnchair.ui.preferences.destinations.HomeScreenPreferences
+import app.lawnchair.ui.preferences.destinations.GoogleBridgePreferences
 import app.lawnchair.ui.preferences.destinations.ParadoxVmPreferences
 import app.lawnchair.ui.preferences.destinations.RootPreferences
+import app.lawnchair.ui.preferences.destinations.VmGuestPreferences
 import app.lawnchair.ui.preferences.destinations.RootTerminalPreference
 import app.lawnchair.ui.preferences.destinations.IconPickerPreference
 import app.lawnchair.ui.preferences.destinations.LauncherPopupPreference
@@ -165,6 +167,13 @@ fun PreferenceNavigation(
         composable<RootTerminal>(
             deepLinks = getDeepLink(RootTerminal),
         ) { RootTerminalPreference() }
+        composable<GoogleBridge>(
+            deepLinks = getDeepLink(GoogleBridge),
+        ) { GoogleBridgePreferences() }
+        composable<VmGuest> { backStackEntry ->
+            val route: VmGuest = backStackEntry.toRoute()
+            VmGuestPreferences(pkg = route.pkg)
+        }
         composable<DockSearchProvider>(
             deepLinks = getDeepLink(DockSearchProvider),
         ) { SearchProviderPreferences() }

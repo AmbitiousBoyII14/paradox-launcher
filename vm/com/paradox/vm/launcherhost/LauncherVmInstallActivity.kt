@@ -87,6 +87,7 @@ class LauncherVmInstallActivity : Activity() {
     private lateinit var logBox: ScrollView
     private lateinit var contentHost: FrameLayout
     private val lines = StringBuilder()
+    private var lastDir: File? = null
 
     /**
      * The ROM (vivo/OriginOS in the bug report) can hand a plain activity a transparent, 0x0 window,
@@ -152,7 +153,7 @@ class LauncherVmInstallActivity : Activity() {
 
         browseButton = Button(this).apply {
             text = "Browse my storage (recommended)"
-            setOnClickListener { showBrowser(lastBrowseDir()) }
+            setOnClickListener { showBrowser(lastDir ?: lastBrowseDir()) }
         }
         root.addView(browseButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
@@ -193,33 +194,66 @@ class LauncherVmInstallActivity : Activity() {
         return root
     }
 
-    /** In-app browser. This is the part that keeps the APK from escaping to a phone app. */
+    /**
+     * In-app browser. This is the part that keeps the APK from escaping to a phone app.
+     *
+     * Deliberately plain but readable: a breadcrumb, then one row per file with the size and date that
+     * actually decide which build of a game you are looking at, folders last so the APKs are on top.
+     */
     private fun showBrowser(dir: File) {
+        lastDir = dir
         val entries = runCatching { listEntries(dir) }.getOrDefault(emptyList())
-        val labels = entries.map { e ->
-            if (e.isDirectory) "[dir]  " + e.name
-            else e.name + "   (" + humanSize(e.length()) + ")"
-        }
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#F6F7F9"))
         }
-        val header = TextView(this).apply {
-            text = dir.absolutePath
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(Color.parseColor("#5A6470"))
-            setPadding(dp(16), dp(16), dp(16), dp(6))
-            setTextIsSelectable(true)
+
+        // Breadcrumb: every level tappable.
+        val crumbs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(12), dp(12), dp(4))
         }
-        view.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val parts = dir.absolutePath.trim('/').split('/')
+        var acc = ""
+        crumbs.addView(TextView(this).apply {
+            text = "/"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.parseColor("#0B63CE"))
+            setPadding(0, dp(8), dp(6), dp(8))
+            setOnClickListener { showBrowser(File("/")) }
+        })
+        for (part in parts) {
+            acc += "/" + part
+            val target = File(acc)
+            crumbs.addView(TextView(this).apply {
+                text = part
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(Color.parseColor("#0B63CE"))
+                setPadding(dp(2), dp(8), dp(6), dp(8))
+                setOnClickListener { if (target.isDirectory) showBrowser(target) }
+            })
+        }
+        val crumbScroll = android.widget.HorizontalScrollView(this).apply {
+            addView(crumbs)
+        }
+        view.addView(crumbScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val list = ListView(this)
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels.toMutableList())
-        list.setOnItemClickListener { _, _, position, _ ->
-            val f = entries[position]
-            when {
-                f.isDirectory -> showBrowser(f)
-                else -> {
+        list.dividerHeight = dp(1)
+        list.setBackgroundColor(Color.WHITE)
+        if (entries.isEmpty()) {
+            list.adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_list_item_1,
+                mutableListOf("Nothing here — no .apk / .xapk / .apks files in this folder"),
+            )
+        } else {
+            list.adapter = BrowserAdapter(entries)
+            list.setOnItemClickListener { _, _, position, _ ->
+                val f = entries[position]
+                if (f.isDirectory) {
+                    showBrowser(f)
+                } else {
                     contentHost.removeAllViews()
                     contentHost.addView(buildMainUiRebuilt())
                     installFromFile(f)
@@ -230,6 +264,8 @@ class LauncherVmInstallActivity : Activity() {
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.WHITE)
             setPadding(dp(10), dp(6), dp(10), dp(10))
         }
         row.addView(Button(this).apply {
@@ -238,11 +274,11 @@ class LauncherVmInstallActivity : Activity() {
             setOnClickListener { dir.parentFile?.let { showBrowser(it) } }
         })
         row.addView(Button(this).apply {
-            text = "Type a path"
+            text = "Path…"
             setOnClickListener { askForPath(dir) }
         })
         row.addView(Button(this).apply {
-            text = "Back"
+            text = "Cancel"
             setOnClickListener {
                 contentHost.removeAllViews()
                 contentHost.addView(buildMainUiRebuilt())
@@ -252,7 +288,42 @@ class LauncherVmInstallActivity : Activity() {
 
         contentHost.removeAllViews()
         contentHost.addView(view)
-        status("Showing " + dir.absolutePath + " — tap an .apk / .xapk / .apks")
+        status(entries.size.toString() + " item(s) in " + dir.name)
+    }
+
+    /** Two-line rows: name above, size + date + type below. Folders are shown last. */
+    private inner class BrowserAdapter(private val items: List<File>) : android.widget.BaseAdapter() {
+        private val dateFmt = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale.US)
+
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int): Long = items[position].absolutePath.hashCode().toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup?): View {
+            val ctx = this@LauncherVmInstallActivity
+            val f = items[position]
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                setBackgroundColor(Color.WHITE)
+            }
+            val title = TextView(ctx).apply {
+                text = if (f.isDirectory) "📁  " + f.name else "📦  " + f.name
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(Color.parseColor("#101418"))
+                maxLines = 2
+            }
+            val meta = TextView(ctx).apply {
+                text = if (f.isDirectory) "folder"
+                else humanSize(f.length()) + "  ·  " + dateFmt.format(java.util.Date(f.lastModified()))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(Color.parseColor("#5A6470"))
+                setPadding(0, dp(2), 0, 0)
+            }
+            box.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            box.addView(meta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            return box
+        }
     }
 
     /** The main UI instance is stateful; rebuild it when coming back from the browser. */

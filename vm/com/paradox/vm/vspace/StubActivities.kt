@@ -296,6 +296,8 @@ abstract class BaseVirtualLaunchTrampoline : Activity() {
         val targetActivity = intent.getStringExtra(VirtualSpaceRuntime.EXTRA_TARGET_ACTIVITY).orEmpty()
 
         VirtualSpaceDebugger.log("LAUNCH", "Trampoline[:vp$slotIndex] starting $guestLabel ($guestPkg) target=$targetActivity", applicationContext)
+        // v31: this launch is genuinely under way, so it must not count against the relaunch budget.
+        runCatching { VirtualSpaceLauncher.noteSlotHandedToGuest(guestPkg) }
 
         // Instant fast-path if this guest is already loaded inside :vp$slotIndex
         val existing = VirtualSpaceRuntime.activeGuest

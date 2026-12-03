@@ -60,6 +60,17 @@ data object RootTerminal : PreferenceRoute, PreferenceDeepLink {
 }
 
 @Serializable
+data object GoogleBridge : PreferenceRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/root-google"
+}
+
+/** One guest in the VM: details, launch, remove. */
+@Serializable
+data class VmGuest(val pkg: String) : PreferenceRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/root-guest?pkg={pkg}"
+}
+
+@Serializable
 data object Dock : PreferenceRootRoute, PreferenceDeepLink {
     override val deepLink = "$URI/dock"
 }

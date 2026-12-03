@@ -1,0 +1,260 @@
+/*
+ * Copyright (C) 2026 Paradox VM Contributors
+ *
+ * Settings -> Root -> Google.
+ *
+ * Why this page exists: "Google ain't kickin" is four different failures wearing one coat, and until
+ * now the app reported none of them. A guest signs in through this chain, in this order:
+ *
+ *   1. ACCOUNT   the phone has to tell the VM which Google account to use. vivo hides the account
+ *                list from non-system apps, so the ONLY lawful path is the system account chooser.
+ *   2. BACKEND   the guest's bind to Play Services has to land somewhere. With no Google packages in
+ *                the VM it lands on microG, which mints access tokens but never a Google-signed ID
+ *                token — and an ID token is exactly what a game server verifies.
+ *   3. TOKEN     the phone itself has to be willing to mint a token for that account. If it refuses,
+ *                sign-in cannot work no matter what the VM does.
+ *   4. GUESTS    which apps in the VM can use all of the above.
+ *
+ * Nothing here downloads, bundles or invents a credential. The account list, the token and the Google
+ * packages all come from the phone the user is holding.
+ */
+package app.lawnchair.ui.preferences.destinations
+
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.lawnchair.ui.preferences.components.controls.ClickablePreference
+import app.lawnchair.ui.preferences.components.controls.SwitchPreference
+import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
+import app.lawnchair.ui.preferences.components.layout.PreferenceLayout
+import com.paradox.vm.launcherhost.LauncherControl
+import com.paradox.vm.vspace.GmsCapabilityReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var enabled by remember { mutableStateOf(LauncherControl.isGoogleBridgeEnabled(context)) }
+    var account by remember { mutableStateOf(LauncherControl.pinnedGoogleAccount(context)) }
+    var state by remember { mutableStateOf(LauncherControl.googleState(context)) }
+    var busy by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf("") }
+
+    fun refresh(tryMint: Boolean) {
+        busy = true
+        scope.launch {
+            state = withContext(Dispatchers.IO) { LauncherControl.googleState(context, tryMint) }
+            busy = false
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val name = LauncherControl.onGoogleAccountPicked(context, result.resultCode, result.data)
+        if (name != null) {
+            account = name
+            Toast.makeText(context, "Linked $name", Toast.LENGTH_LONG).show()
+        } else if (result.resultCode != Activity.RESULT_OK) {
+            Toast.makeText(context, "No account selected", Toast.LENGTH_SHORT).show()
+        }
+        refresh(tryMint = true)
+    }
+
+    PreferenceLayout(label = "Google", modifier = modifier) {
+        PreferenceGroup(heading = "How this works") {
+            Text(
+                text = "Google stays on the phone. The VM never bundles Play Services and never " +
+                    "invents a credential: your phone's Google account, its token and its own Google " +
+                    "packages are what get lent to apps running in the VM.",
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+
+        PreferenceGroup(heading = "1 · Account") {
+            ClickablePreference(
+                label = when {
+                    account != null -> "Linked: $account"
+                    else -> "Select Google account"
+                },
+                subtitle = "Opens your phone's own account chooser. vivo hides the account list from " +
+                    "apps, so this is the only way an app can learn which account to use.",
+                onClick = {
+                    runCatching { picker.launch(LauncherControl.buildGoogleAccountPickerIntent(context)) }
+                        .onFailure {
+                            Toast.makeText(
+                                context,
+                                "This ROM has no account chooser: " + (it.message ?: it.javaClass.simpleName),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                },
+            )
+            if (account != null) {
+                ClickablePreference(
+                    label = "Forget this account",
+                    subtitle = "Guests go back to an empty account store",
+                    onClick = {
+                        LauncherControl.clearPinnedGoogleAccount(context)
+                        account = null
+                        refresh(tryMint = false)
+                    },
+                )
+            }
+            if (state.accountProblem != null) {
+                Text(
+                    text = state.accountProblem!!,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+
+        PreferenceGroup(heading = "2 · Bridge") {
+            SwitchPreference(
+                checked = enabled,
+                onCheckedChange = {
+                    enabled = it
+                    LauncherControl.setGoogleBridgeEnabled(context, it)
+                    refresh(tryMint = it)
+                },
+                label = "Lend the phone's Google account to the VM",
+                description = "Read-only: the VM asks the phone for tokens for the account YOU picked. " +
+                    "No password is ever requested or stored.",
+            )
+            ClickablePreference(
+                label = "Test the connection",
+                subtitle = if (busy) "Asking the phone for a token…"
+                else "Mints one real token from your phone and reports exactly what it got",
+                onClick = { refresh(tryMint = true) },
+            )
+            Text(
+                text = state.headline,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+            if (!state.tokenOk && state.tokenProblem != null) {
+                Text(
+                    text = "token: " + state.tokenProblem,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+
+        PreferenceGroup(heading = "3 · Back-end") {
+            ClickablePreference(
+                label = "Import Google apps from this phone",
+                subtitle = "Copies the Play Services packages already installed on your device into " +
+                    "the VM. Nothing is downloaded and nothing is bundled.",
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) { LauncherControl.importGoogleFromPhone(context) }
+                        busy = false
+                        report = text
+                        refresh(tryMint = false)
+                    }
+                },
+            )
+            Text(
+                text = if (state.importedPackages.isEmpty())
+                    "In the VM: none — guests fall back to microG (no Google-signed ID token)"
+                else
+                    "In the VM: " + state.importedPackages.joinToString(", "),
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+
+        if (report.isNotBlank()) {
+            PreferenceGroup(heading = "Import report") {
+                Text(
+                    text = report,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+        }
+
+        PreferenceGroup(heading = "What is honest about this") {
+            Text(
+                text = "Two things cannot be faked, and this page will not pretend otherwise:\n\n" +
+                    "• Play LICENSING asks Google's server whether Play distributed this install. A copy " +
+                    "pushed into the VM is not that install, so a licence-gated game can still refuse.\n\n" +
+                    "• Games that verify a server-signed ID token need the phone to mint one. microG " +
+                    "cannot; your phone can, which is exactly why the account above is worth linking.\n\n" +
+                    "The verdict below is what this device can actually reach.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            val layers = listOf(
+                GmsCapabilityReport.licenceVerdict(
+                    bindResolved = state.importedPackages.isNotEmpty(),
+                    realCompanion = state.importedPackages.isNotEmpty(),
+                    licensedResult = false,
+                    backendIsRealGms = state.importedPackages.isNotEmpty(),
+                ),
+                GmsCapabilityReport.gamesVerdict(
+                    bindResolved = state.importedPackages.isNotEmpty() || account != null,
+                    signInDelivered = state.tokenOk,
+                    primed = state.tokenOk,
+                ),
+                GmsCapabilityReport.idTokenVerdict(
+                    idTokenLen = if (state.tokenOk) 1 else 0,
+                    accessTokenLen = if (state.tokenOk) 1 else 0,
+                    requested = true,
+                ),
+                GmsCapabilityReport.installVerdict(
+                    installerReported = state.bridgeEnabled,
+                    backendIsRealGms = state.importedPackages.isNotEmpty(),
+                ),
+            )
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                for (layer in layers) {
+                    Text(
+                        text = layer.name.padEnd(10) + layer.verdict.name + " — " + layer.detail,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "A game that still stops at its Google screen after this has hit layer 1 or 2 " +
+                        "above — send the crash report and it will say which.",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+            }
+        }
+    }
+}

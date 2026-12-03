@@ -77,8 +77,21 @@ object VirtualSpaceLauncher {
      * minute is enough for a genuinely transient failure (a slow LMK, a race) and short enough
      * that a start-up loop cannot hide the first crash.
      */
-    private const val MAX_RELAUNCH_ATTEMPTS = 1
-    private const val RELAUNCH_WINDOW_MS = 60_000L
+    /**
+     * v31: a launch that never reached the guest is NOT a retry.
+     *
+     * The budget used to be 1 retry per 60 s, counted on every launch attempt. On the reference device
+     * a single tap on an icon produced three launches (the icon, then LauncherControl, then Android's
+     * own task restoration), the expensive pre-flight ran three times, the guest process was torn down
+     * in between by slot cleanup, and the third tap was then refused with "failed 2 times in the last
+     * 60s during start-up". The user sees that as "it just says it failed and never opens".
+     *
+     * Both the budget and the window are widened, and a launch that reaches the trampoline clears the
+     * package's history (see [noteSlotHandedToGuest]), so only genuinely-crashing guests are ever
+     * suppressed.
+     */
+    private const val MAX_RELAUNCH_ATTEMPTS = 4
+    private const val RELAUNCH_WINDOW_MS = 8_000L
 
     private val relaunchTimestamps = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<Long>>()
 
@@ -155,6 +168,16 @@ object VirtualSpaceLauncher {
      * Called by the render watchdog when a guest finally draws real content, so the reaper never
      * touches a slow-but-working game.
      */
+    /**
+     * v31: called from the slot trampoline the moment the guest process has been handed the launch.
+     * A guest that got this far is bootstrapping normally, so its relaunch history is cleared — the
+     * budget only exists to stop respawn storms, never to block a first-class launch.
+     */
+    fun noteSlotHandedToGuest(pkg: String) {
+        relaunchTimestamps.remove(pkg)
+        VirtualSpaceDebugger.log("LAUNCHER", "v31: launch of $pkg reached the guest; relaunch budget cleared", null)
+    }
+
     fun noteSlotRendered(slot: Int) {
         if (slot in slotLaunchAtMs.indices) slotLaunchAtMs[slot] = 0L
         noteSlotFrame(slot)
