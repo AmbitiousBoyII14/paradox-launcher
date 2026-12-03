@@ -50,6 +50,16 @@ data object HomeScreen : PreferenceRootRoute, PreferenceDeepLink {
 }
 
 @Serializable
+data object VmRoot : PreferenceRootRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/root"
+}
+
+@Serializable
+data object RootTerminal : PreferenceRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/root-terminal"
+}
+
+@Serializable
 data object Dock : PreferenceRootRoute, PreferenceDeepLink {
     override val deepLink = "$URI/dock"
 }

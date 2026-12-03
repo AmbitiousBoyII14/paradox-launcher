@@ -43,6 +43,8 @@ import app.lawnchair.ui.preferences.destinations.HiddenAppsPreferences
 import app.lawnchair.ui.preferences.destinations.HomeScreenGridPreferences
 import app.lawnchair.ui.preferences.destinations.HomeScreenPreferences
 import app.lawnchair.ui.preferences.destinations.ParadoxVmPreferences
+import app.lawnchair.ui.preferences.destinations.RootPreferences
+import app.lawnchair.ui.preferences.destinations.RootTerminalPreference
 import app.lawnchair.ui.preferences.destinations.IconPickerPreference
 import app.lawnchair.ui.preferences.destinations.LauncherPopupPreference
 import app.lawnchair.ui.preferences.destinations.PickAppForGesture
@@ -157,6 +159,12 @@ fun PreferenceNavigation(
         composable<Dock>(
             deepLinks = getDeepLink(Dock),
         ) { DockPreferences() }
+        composable<VmRoot>(
+            deepLinks = getDeepLink(VmRoot),
+        ) { RootPreferences() }
+        composable<RootTerminal>(
+            deepLinks = getDeepLink(RootTerminal),
+        ) { RootTerminalPreference() }
         composable<DockSearchProvider>(
             deepLinks = getDeepLink(DockSearchProvider),
         ) { SearchProviderPreferences() }

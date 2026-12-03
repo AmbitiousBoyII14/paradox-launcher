@@ -46,6 +46,34 @@ object LauncherControl {
         )
     }
 
+    /** One-line status for the Root page, built from what is actually on disk. */
+    fun rootStatusLine(context: Context): String {
+        val rootfs = LauncherProvisioner.rootfs(context)
+        val sh = rootfs.resolve("bin/sh").isFile
+        val su = rootfs.resolve("system/bin/su").isFile || rootfs.resolve("bin/su").isFile
+        val fw = rootfs.resolve("system/framework/paradox_guest.jar").isFile
+        val booted = LauncherProvisioner.isBooted(context)
+        return buildList {
+            add(if (sh) "rootfs ready" else "rootfs missing")
+            add(if (su) "su present" else "su missing")
+            add(if (fw) "guest framework ok" else "guest framework missing")
+            add(if (booted) "booted" else "not booted")
+        }.joinToString(" · ")
+    }
+
+    fun rootStatusDetail(context: Context): String {
+        val rootfs = LauncherProvisioner.rootfs(context)
+        return buildString {
+            append("rootfs: ").append(rootfs.absolutePath).append('\n')
+            append("bin/sh: ").append(rootfs.resolve("bin/sh").isFile).append('\n')
+            append("su: ").append(rootfs.resolve("system/bin/su").isFile).append('\n')
+            append("framework: ").append(rootfs.resolve("system/framework/paradox_guest.jar").isFile).append('\n')
+            append("booted: ").append(LauncherProvisioner.isBooted(context)).append('\n')
+            append("rom: ").append(LauncherProvisioner.bootedRomName(context)).append('\n')
+            append(LauncherRootFlow.describe(context))
+        }
+    }
+
     // ------------------------------------------------------------ debugger
 
     fun isDebuggerEnabled(context: Context): Boolean =
@@ -113,33 +141,9 @@ object LauncherControl {
      * boots, plus the native binaries that ship inside the APK. No Google packages are fetched — that
      * is deliberate and stays that way.
      */
-    fun provisionVm(context: Context): String {
-        val app = context.applicationContext
-        val engine = ParadoxVmEngine(app)
-        val vmDir = engine.instanceDir(VM_ID)
-        val rootfs = File(vmDir, "rootfs").apply { mkdirs() }
-
-        VirtualSpaceDebugger.log("LAUNCHER_VM", "provisioning VM runtime into " + vmDir.absolutePath, app)
-
-        val preset = VmRomManager.recommendedPresetForArch(VirtualSpaceRuntime.currentProcessAbi())
-        val romFile = VmRomManager.cachedPresetFile(app, preset)
-        if (!romFile.isFile) {
-            // Downloading needs a foreground, resumable flow; rather than half-wire it, say what is
-            // missing and let the engine fetch it when a guest is actually launched.
-            VirtualSpaceDebugger.warn(
-                "LAUNCHER_VM",
-                "VM runtime: ROM preset '" + preset.title + "' not cached yet (" + romFile.absolutePath + ")",
-                app,
-            )
-            return "rootfs ready at " + rootfs.absolutePath + ", ROM preset '" + preset.title + "' still to fetch"
-        }
-        val extracted = runCatching {
-            VmRomManager.extractTarGzToRootfs(romFile, rootfs) { _, _ -> }
-        }
-        return extracted.fold(
-            onSuccess = { "rootfs ready at " + rootfs.absolutePath },
-            onFailure = { "rootfs extraction failed: " + (it.message ?: it.javaClass.simpleName) },
-        )
+    fun provisionVm(context: Context, onProgress: ((LauncherProvisioner.Progress) -> Unit)? = null): String {
+        val result = LauncherProvisioner.provisionAndBoot(context) { p -> onProgress?.invoke(p) }
+        return result.getOrElse { "failed: " + (it.message ?: it.javaClass.simpleName) }
     }
 
     // ----------------------------------------------------------------- utils

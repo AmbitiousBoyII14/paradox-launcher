@@ -81,6 +81,7 @@ import app.lawnchair.ui.preferences.navigation.Folders
 import app.lawnchair.ui.preferences.navigation.General
 import app.lawnchair.ui.preferences.navigation.Gestures
 import app.lawnchair.ui.preferences.navigation.HomeScreen
+import app.lawnchair.ui.preferences.navigation.VmRoot
 import app.lawnchair.ui.preferences.navigation.PreferenceRootRoute
 import app.lawnchair.ui.preferences.navigation.Quickstep
 import app.lawnchair.ui.preferences.navigation.Search
@@ -137,6 +138,14 @@ fun PreferencesDashboard(
                 iconResource = R.drawable.ic_general,
                 onNavigate = { onNavigate(General) },
                 isSelected = currentRoute is General,
+            )
+
+            PreferenceCategory(
+                label = "Root",
+                description = "Download and boot the VM, verify su, open a terminal",
+                iconResource = R.drawable.ic_home_screen,
+                onNavigate = { onNavigate(VmRoot) },
+                isSelected = currentRoute is VmRoot,
             )
 
             PreferenceCategory(
