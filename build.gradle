@@ -604,6 +604,9 @@ tasks.register("buildParadoxGuestArt") {
     def dalvikSrc = file("vm/guest-art-dalvik")
     def fwSrc = file("vm/android-fw")
     def outDir = paradoxVmAssetsDir.get().asFile
+    // Configuration cache: capture this at configuration time; 'buildDir' is a script object and cannot
+    // be touched inside the execution-time closure.
+    def paradoxBuildDir = buildDir
 
     inputs.dir(guestSrc)
     inputs.dir(dalvikSrc)
@@ -625,8 +628,8 @@ tasks.register("buildParadoxGuestArt") {
 
         outDir.mkdirs()
 
-        def clsDir = new File(buildDir, "paradox-guest-classes")
-        def fwClsDir = new File(buildDir, "paradox-fw-classes")
+        def clsDir = new File(paradoxBuildDir, "paradox-guest-classes")
+        def fwClsDir = new File(paradoxBuildDir, "paradox-fw-classes")
         clsDir.deleteDir(); clsDir.mkdirs()
         fwClsDir.deleteDir(); fwClsDir.mkdirs()
 
