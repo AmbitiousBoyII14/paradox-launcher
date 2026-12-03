@@ -487,6 +487,151 @@ object LauncherControl {
         return st.headline + " · backend: " + backend + " · imported: " + st.importedPackages.size
     }
 
+    // ------------------------------------------------------------- google backend
+
+    /**
+     * v34: two ways to give a guest Play Services, and they must not be mixed.
+     *
+     *   MICROG      a real microG Services build, installed into the VM by the user. It is open,
+     *               self-contained, mints its own tokens, and needs nothing from this app. Downside,
+     *               stated honestly: it cannot produce a Google-signed ID token, so a game that
+     *               verifies one server-side will still refuse.
+     *   PHONE_GMS   the phone's own Play Services, copied in. It can mint Google-signed tokens, but
+     *               only for the copy Play installed — which a VM copy is not. That is the
+     *               UnregisteredOnApiConsole wall, and it is not a bug we can fix.
+     *
+     * Half-mixing them is what produced "Gmail is trying to use a certain Google Play services that
+     * isn't available": a client (Gmail) with no back-end. So switching back-ends clears the other.
+     */
+    enum class GoogleBackend(val label: String) {
+        MICROG("microG Services in the VM"),
+        PHONE_GMS("Phone's Play Services, copied in"),
+        NONE("No Google back-end"),
+    }
+
+    private const val KEY_GOOGLE_BACKEND = "google_backend"
+
+    fun googleBackend(context: Context): GoogleBackend {
+        val app = context.applicationContext
+        val stored = prefs(app).getString(KEY_GOOGLE_BACKEND, null)
+        if (stored != null) {
+            return runCatching { GoogleBackend.valueOf(stored) }.getOrDefault(GoogleBackend.NONE)
+        }
+        return if (GmsProvisioner.presentPackages(LauncherProvisioner.rootfs(app)).isEmpty()) {
+            GoogleBackend.NONE
+        } else {
+            GoogleBackend.PHONE_GMS
+        }
+    }
+
+    /**
+     * Switches back-end and removes the other one's packages from the VM, so a guest is never left
+     * talking to a half-present Play stack. The phone's own copies are never touched.
+     */
+    fun setGoogleBackend(context: Context, backend: GoogleBackend): String {
+        val app = context.applicationContext
+        prefs(app).edit().putString(KEY_GOOGLE_BACKEND, backend.name).apply()
+        val rootfs = LauncherProvisioner.rootfs(app)
+        val appsDir = File(rootfs, "data/app")
+        var removed = 0
+        when (backend) {
+            GoogleBackend.MICROG -> {
+                // Remove the phone's Play stack: it cannot mint a signed token anyway, and next to
+                // microG it only creates two half-back-ends fighting over the same binders.
+                for (pkg in GmsProvisioner.GMS_PACKAGES) {
+                    val dir = File(appsDir, pkg)
+                    if (dir.isDirectory) {
+                        dir.listFiles()?.forEach { it.delete() }
+                        if (dir.delete()) removed++
+                    }
+                }
+                // The pinned phone account stops being useful without the phone back-end, but the VM
+                // account itself stays: microG's own sign-in is what fills it now.
+                HostAccountBridge.setEnabled(app, false)
+            }
+            GoogleBackend.PHONE_GMS -> {
+                // Nothing to remove: microG IS com.google.android.gms, so the import replaces it.
+            }
+            GoogleBackend.NONE -> {
+                for (pkg in GmsProvisioner.GMS_PACKAGES) {
+                    val dir = File(appsDir, pkg)
+                    if (dir.isDirectory) {
+                        dir.listFiles()?.forEach { it.delete() }
+                        if (dir.delete()) removed++
+                    }
+                }
+            }
+        }
+        val line = "Google back-end → " + backend.label + " (removed=" + removed + " old package(s))"
+        VirtualSpaceDebugger.log("LAUNCHER_VM", line, app)
+        return line
+    }
+
+    /**
+     * Is a real microG (rather than the phone's Play Services) sitting in the VM?
+     *
+     * They share the package name com.google.android.gms, so the class is what tells them apart —
+     * org.microg.gms.* only exists in microG. This drives which login activity a guest is offered.
+     */
+    fun microGInstalledInVm(context: Context): Boolean {
+        val app = context.applicationContext
+        val gmsDir = File(LauncherProvisioner.rootfs(app), "data/app/" + VirtualMicroGClient.PKG_GMS)
+        val apk = File(gmsDir, "base.apk")
+        if (!apk.isFile) return false
+        return runCatching {
+            val pm = app.packageManager
+            val info = pm.getPackageArchiveInfo(apk.absolutePath, 0) ?: return@runCatching false
+            info.applicationInfo?.sourceDir = apk.absolutePath
+            // Cheap heuristic that needs no class loading: microG declares its own GmsCore version
+            // and the org.microg.* auth entry points in its manifest.
+            val raw = apk.inputStream().use { readSmallPrefix(it, 512 * 1024) }
+            String(raw, Charsets.ISO_8859_1).contains("org.microg.gms")
+        }.getOrDefault(false)
+    }
+
+    private fun readSmallPrefix(input: java.io.InputStream, max: Int): ByteArray {
+        val buf = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(64 * 1024)
+        var total = 0
+        while (total < max) {
+            val n = input.read(chunk)
+            if (n <= 0) break
+            buf.write(chunk, 0, n)
+            total += n
+        }
+        return buf.toByteArray()
+    }
+
+    /**
+     * Installs a user-supplied microG build into the VM from a file path, then marks it as the
+     * back-end. Nothing is downloaded or bundled: the bytes are whatever the user picked.
+     */
+    fun installMicroGFromFile(context: Context, apk: File): String {
+        val app = context.applicationContext
+        return runCatching {
+            require(apk.isFile) { "not a file: " + apk.absolutePath }
+            require(apk.length() > 0) { "empty file: " + apk.absolutePath }
+            val looksMicroG = runCatching {
+                String(apk.inputStream().use { readSmallPrefix(it, 512 * 1024) }, Charsets.ISO_8859_1)
+                    .contains("org.microg")
+            }.getOrDefault(false)
+            require(looksMicroG) {
+                "That APK does not look like microG Services (no org.microg.gms entry points). " +
+                    "Phone Play Services cannot be used as a microG build."
+            }
+            val engine = ParadoxVmEngine(app)
+            val vm = VmInstance(id = VM_ID, name = "Paradox VM")
+            val entry = engine.installGuestApkFromFile(
+                vm = vm,
+                sourceFile = apk,
+                friendlyLabel = "microG Services",
+                displayNameHint = apk.name,
+            ).getOrThrow()
+            val switch = setGoogleBackend(app, GoogleBackend.MICROG)
+            "Installed " + entry.packageName + " into the VM. " + switch
+        }.getOrElse { "microG install failed: " + (it.message ?: it.javaClass.simpleName) }
+    }
+
     // --------------------------------------------------------------- guests UI
 
     /** Every guest in the VM, with what the user needs to see about it. */

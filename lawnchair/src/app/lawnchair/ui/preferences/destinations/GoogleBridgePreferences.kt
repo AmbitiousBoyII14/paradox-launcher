@@ -60,6 +60,33 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
     var account by remember { mutableStateOf(LauncherControl.pinnedGoogleAccount(context)) }
     var state by remember { mutableStateOf(LauncherControl.googleState(context)) }
     var busy by remember { mutableStateOf(false) }
+    var backend by remember { mutableStateOf(LauncherControl.googleBackend(context)) }
+    var backendNote by remember { mutableStateOf("") }
+
+    // v34: microG is installed from a file the user already has. Nothing is downloaded or bundled.
+    val microGPick = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val line = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = java.io.File(context.cacheDir, "microg-pick.apk")
+                    context.contentResolver.openInputStream(uri)?.use { i ->
+                        tmp.outputStream().use { o -> i.copyTo(o) }
+                    }
+                    val result = LauncherControl.installMicroGFromFile(context, tmp)
+                    tmp.delete()
+                    result
+                }.getOrElse { "microG install failed: " + (it.message ?: it.javaClass.simpleName) }
+            }
+            busy = false
+            backendNote = line
+            backend = LauncherControl.googleBackend(context)
+            refresh(tryMint = false)
+        }
+    }
     var report by remember { mutableStateOf("") }
 
     fun refresh(tryMint: Boolean) {
@@ -154,7 +181,7 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
             }
         }
 
-        PreferenceGroup(heading = "2 · Bridge") {
+        PreferenceGroup(heading = "2 · Phone account bridge (only for the phone back-end)") {
             SwitchPreference(
                 checked = enabled,
                 onCheckedChange = {
@@ -198,23 +225,88 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
         }
 
         PreferenceGroup(heading = "3 · Back-end") {
+            Text(
+                text = "Two ways to give a guest Play Services. They cannot be mixed — a client like " +
+                    "Gmail with a half-present back-end is exactly what produces \"Gmail is trying to " +
+                    "use a certain Google Play services that isn't available\". Picking one clears the " +
+                    "other out of the VM.",
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
             ClickablePreference(
-                label = "Import Google apps from this phone",
-                subtitle = "Copies the Play Services packages already installed on your device into " +
-                    "the VM. Nothing is downloaded and nothing is bundled.",
+                label = if (backend == LauncherControl.GoogleBackend.MICROG)
+                    "✓ microG Services in the VM"
+                else "Use microG Services in the VM",
+                subtitle = "Open, self-contained, mints its own tokens and needs nothing from the phone. " +
+                    "Honest limit: it cannot produce a Google-signed ID token.",
                 onClick = {
                     busy = true
                     scope.launch {
-                        val text = withContext(Dispatchers.IO) { LauncherControl.importGoogleFromPhone(context) }
+                        val line = withContext(Dispatchers.IO) {
+                            runCatching {
+                                LauncherControl.setGoogleBackend(context, LauncherControl.GoogleBackend.MICROG)
+                            }.getOrElse { "failed: " + (it.message ?: it.javaClass.simpleName) }
+                        }
+                        backend = LauncherControl.googleBackend(context)
+                        backendNote = line
                         busy = false
-                        report = text
                         refresh(tryMint = false)
                     }
                 },
             )
+            ClickablePreference(
+                label = if (LauncherControl.microGInstalledInVm(context))
+                    "Reinstall microG Services from a file"
+                else "Install microG Services from a file",
+                subtitle = "Pick the microG APK you already have. Not downloaded, not bundled — the " +
+                    "bytes are whatever you choose.",
+                onClick = { microGPick.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
+            )
+            ClickablePreference(
+                label = if (backend == LauncherControl.GoogleBackend.PHONE_GMS)
+                    "✓ Phone's Play Services, copied in"
+                else "Use the phone's Play Services instead",
+                subtitle = "Copies your phone's own Play Services into the VM. Can mint Google-signed " +
+                    "tokens, but only for the copy Play installed — expect UnregisteredOnApiConsole " +
+                    "on any token request.",
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val line = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val switch = LauncherControl.setGoogleBackend(
+                                    context, LauncherControl.GoogleBackend.PHONE_GMS,
+                                )
+                                switch + " · " + LauncherControl.importGoogleFromPhone(context)
+                            }.getOrElse { "failed: " + (it.message ?: it.javaClass.simpleName) }
+                        }
+                        backend = LauncherControl.googleBackend(context)
+                        backendNote = line
+                        busy = false
+                        refresh(tryMint = false)
+                    }
+                },
+            )
+            if (LauncherControl.microGInstalledInVm(context) && state.vmAccounts.isNotEmpty()) {
+                Text(
+                    text = "microG can sign in inside the VM on its own — you do not need the phone account " +
+                        "for this back-end. Open microG Services from the VM's guest list to add the account " +
+                        "there, and it stays in the VM.",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            if (backendNote.isNotBlank()) {
+                Text(
+                    text = backendNote,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
             Text(
                 text = if (state.importedPackages.isEmpty())
-                    "In the VM: none — guests fall back to microG (no Google-signed ID token)"
+                    "In the VM: none — guests have no Play Services at all"
                 else
                     "In the VM: " + state.importedPackages.joinToString(", "),
                 fontSize = 11.sp,
