@@ -289,8 +289,9 @@ android {
 
     externalNativeBuild {
         cmake {
+            // 'version' cannot be set here: in this Groovy root build file it resolves to the final
+            // project.version property. AGP picks the SDK's cmake, which is what we want anyway.
             path = file('vm-cpp/CMakeLists.txt')
-            version = '3.22.1'
         }
     }
 
