@@ -15,7 +15,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.paradox.vm.MainActivity
 import app.lawnchair.R
 
 class ParadoxVmService : Service() {
@@ -100,7 +99,7 @@ class ParadoxVmService : Service() {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java).apply {
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -115,7 +114,7 @@ class ParadoxVmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentTitle("$vmName running")
             .setContentText("Rootless ptrace hypervisor • vbinder • fb0 compositor active")
             .setOngoing(true)

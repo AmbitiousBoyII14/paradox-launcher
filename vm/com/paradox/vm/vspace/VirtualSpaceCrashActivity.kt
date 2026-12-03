@@ -56,7 +56,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import com.paradox.vm.MainActivity
 import com.paradox.vm.ui.theme.ParadoxColors
 import com.paradox.vm.ui.theme.ParadoxVmTheme
 import java.io.File
@@ -116,7 +115,7 @@ class VirtualSpaceCrashActivity : ComponentActivity() {
         } else {
             VirtualSpaceLauncher.killAllVirtualProcesses(this)
         }
-        val mainIntent = Intent(this, MainActivity::class.java).apply {
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startActivity(mainIntent)

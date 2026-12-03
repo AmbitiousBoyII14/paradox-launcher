@@ -65,11 +65,12 @@ object LauncherRootFlow {
                 val sdcard = File(rootfs, "sdcard").apply { mkdirs() }
                 val slots = runCatching { ParadoxNativeIo.install(sdcard.absolutePath) }.getOrDefault(0)
                 prefs.edit().putBoolean(KEY_ROOTFS_READY, true).apply()
-                last = RootState(true, slots, suInVm(context), vmDir.absolutePath)
+                val suReady = suInVm(app)
+                last = RootState(true, slots, suReady, vmDir.absolutePath)
                 VirtualSpaceDebugger.log(
                     TAG,
                     "root ready: ${vmDir.absolutePath} (native I/O slots=$slots, " +
-                        "su=${if (suInVm(context)) "present" else "not yet"})",
+                        "su=${if (suReady) "present" else "not yet"})",
                     app,
                 )
             } catch (t: Throwable) {
@@ -113,7 +114,8 @@ object LauncherRootFlow {
 
     /** `su` ships as a native binary in the APK; the guest's PATH finds it through the VM's bin dir. */
     fun suInVm(context: Context): Boolean = runCatching {
-        val dir = context.applicationContext.nativeLibraryDir
+        val app = context.applicationContext ?: context
+        val dir = app.applicationInfo.nativeLibraryDir
         File(dir, "libparadox_su.so").exists() || File(dir, "paradox_su").exists()
     }.getOrDefault(false)
 
