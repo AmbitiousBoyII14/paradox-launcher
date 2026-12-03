@@ -585,6 +585,8 @@ licensee {
 // no assets to plant. Pure javac + d8 from the SDK — no extra plugins, no extra downloads.
 // ---------------------------------------------------------------------------------------------
 def paradoxVmAssetsDir = layout.buildDirectory.dir("generated/paradox-vm-assets")
+def paradoxSdkDir = android.sdkDirectory
+def paradoxCompileSdk = android.compileSdk
 
 tasks.register("buildParadoxGuestArt") {
     group = "paradox"
@@ -604,13 +606,13 @@ tasks.register("buildParadoxGuestArt") {
         def javaHome = System.getProperty("java.home")
         def javacBin = new File(javaHome, "bin/javac").absolutePath
         def javaBin = new File(javaHome, "bin/java").absolutePath
-        def sdkDir = android.sdkDirectory
+        def sdkDir = paradoxSdkDir
         def btDir = new File(sdkDir, "build-tools")
         def btDirs = btDir.listFiles()
         if (btDirs != null) { btDirs = btDirs.sort { a, b2 -> b2.name <=> a.name } }
         def d8Jar = btDirs?.collect { new File(it, "lib/d8.jar") }?.find { it.isFile }
         if (d8Jar == null) throw new GradleException("d8.jar not found under " + btDir)
-        def compileSdk = android.compileSdk
+        def compileSdk = paradoxCompileSdk
         def androidJar = new File(sdkDir, "platforms/android-" + compileSdk + "/android.jar")
 
         outDir.mkdirs()
