@@ -79,6 +79,9 @@ class LawnchairApp : LauncherApplication() {
         // Framework crash workaround on Android 15 and below, see DecorReattachGuard.
         DecorReattachGuard.install(this)
         scheduleBaselineProfileInstall()
+        // Paradox VM graft: the launcher process doubles as the VM host. Idempotent, cheap, and it
+        // never touches this class again — see vm/com/paradox/vm/launcherhost/LauncherVmHost.kt.
+        runCatching { com.paradox.vm.launcherhost.LauncherVmHost.boot(this) }
     }
 
     /**

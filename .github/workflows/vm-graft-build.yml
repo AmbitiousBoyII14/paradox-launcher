@@ -1,0 +1,55 @@
+name: Paradox VM graft APK
+
+# Why this workflow exists: paradox-launcher's own CI only runs on '*-dev' branches and its release
+# workflow is workflow_dispatch + a *-alpha/-beta/-stable ref. Neither produces a sideloadable APK from
+# a working branch, so this one does — it is the only thing it does.
+
+on:
+  push:
+    branches:
+      - 'vm-graft'
+  workflow_dispatch:
+
+jobs:
+  build-vm-graft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install NDK (Paradox VM native engine)
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-encryption-key: Da25KUVSE5jbGds2zXmfXw==
+
+      - name: Assemble daybreak github debug (Paradox Launcher + VM engine)
+        run: |
+          ./gradlew --no-daemon \
+            assembleDaybreakGithubDebug \
+            -PparadoxVmGraft=true
+
+      - name: Collect APKs
+        if: always()
+        run: |
+          mkdir -p out
+          find . -name "*.apk" -path "*outputs*" -exec cp {} out/ \; || true
+          ls -la out || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paradox-launcher-vm-graft
+          path: out/*.apk
+          if-no-files-found: warn

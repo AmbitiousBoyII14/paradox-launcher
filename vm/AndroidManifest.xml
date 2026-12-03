@@ -1,0 +1,428 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paradox Launcher — VM graft.
+
+  Everything below this comment is ADDED by the Paradox VM graft on top of Lawnchair's own merged
+  manifest. Lawnchair's AndroidManifest.xml, lawnchair/AndroidManifest.xml, quickstep and the channel
+  manifests are untouched — component merging means its activity, services, receivers and providers
+  all still arrive exactly as before. Only these extra components are appended.
+
+  Why the components are declared here: the VM engine targets four slot processes (:vp0..:vp3), a
+  Google-host process (:vgms), eight child processes (:vc0..:vc7), a browser process (:vbrowser) and
+  the ptrace engine service. Android will not start a component in a process it has not been told
+  about, so these are the minimum declarations that make the engine real instead of theoretical.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- ================= Paradox VM graft: permissions needed by the engine ================= -->
+    <!-- GET_ACCOUNTS is what makes the phone-side Google bridge possible at all: see
+         HostAccountBridge / VirtualAccountPickerActivity. Nothing here requests account *write*. -->
+<uses-permission android:name="android.permission.GET_ACCOUNTS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+
+    <queries>
+        <package android:name="com.paradox.vm" />
+        <package android:name="com.paradox.vm.arm32" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!--
+          v2.5: WITHOUT these the Play stack is invisible to us on Android 11+.
+
+          Both symptoms in the 05:13 screenshots come from package-visibility filtering:
+            - "Import Google apps" moved from "3 copied" to NOTHING AT ALL, because
+              getApplicationInfo("com.google.android.gms") throws NameNotFoundException for an app
+              that simply is not allowed to see GMS.
+            - "accounts: 0 google accounts; all visible accounts = none" with permission granted,
+              because AccountManager.getAccountsByType() returns only accounts whose authenticator
+              package is visible to the caller.
+
+          This is the honest explanation of the user's instinct that "something earlier stopped the
+          phone's Google from coming through": nothing in the VM did it, we simply never declared that
+          we can see Google's packages.
+        -->
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.google.android.gsf" />
+        <package android:name="com.google.android.gm" />
+        <package android:name="com.google.android.play.games" />
+        <package android:name="com.google.android.apps.docs" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.gms.location.history" />
+        <intent>
+            <action android:name="android.accounts.AccountAuthenticator" />
+        </intent>
+        <intent>
+            <action android:name="com.google.android.gms.auth.GetToken" />
+        </intent>
+    </queries>
+
+    <application>
+
+        <!-- VM slot processes -->
+<activity
+            android:name="com.paradox.vm.vspace.VirtualSpaceCrashActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true"
+            android:taskAffinity=":crash"
+            android:theme="@style/Theme.ParadoxVm" />
+<activity
+            android:name="com.paradox.vm.vspace.Arm32BridgeActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.paradox.vm.action.ARM32_BRIDGE_LAUNCH" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualLaunchTrampolineP0"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP0"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:launchMode="standard"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP0SingleTop"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:launchMode="singleTop"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP0SingleTask"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP0Portrait"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:launchMode="standard"
+            android:screenOrientation="sensorPortrait"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP0Landscape"
+            android:exported="false"
+            android:process=":vp0"
+            android:taskAffinity=":vp0"
+            android:launchMode="standard"
+            android:screenOrientation="sensorLandscape"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualLaunchTrampolineP1"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP1"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:launchMode="standard"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP1SingleTop"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:launchMode="singleTop"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP1SingleTask"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP1Portrait"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:launchMode="standard"
+            android:screenOrientation="sensorPortrait"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP1Landscape"
+            android:exported="false"
+            android:process=":vp1"
+            android:taskAffinity=":vp1"
+            android:launchMode="standard"
+            android:screenOrientation="sensorLandscape"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualLaunchTrampolineP2"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP2"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:launchMode="standard"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP2SingleTop"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:launchMode="singleTop"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP2SingleTask"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP2Portrait"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:launchMode="standard"
+            android:screenOrientation="sensorPortrait"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP2Landscape"
+            android:exported="false"
+            android:process=":vp2"
+            android:taskAffinity=":vp2"
+            android:launchMode="standard"
+            android:screenOrientation="sensorLandscape"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualLaunchTrampolineP3"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP3"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:launchMode="standard"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP3SingleTop"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:launchMode="singleTop"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP3SingleTask"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP3Portrait"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:launchMode="standard"
+            android:screenOrientation="sensorPortrait"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.StubActivityP3Landscape"
+            android:exported="false"
+            android:process=":vp3"
+            android:taskAffinity=":vp3"
+            android:launchMode="standard"
+            android:screenOrientation="sensorLandscape"
+            android:autoRemoveFromRecents="true"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualAccountPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+<activity
+            android:name="com.paradox.vm.vspace.VirtualBrowserActivity"
+            android:exported="false"
+            android:process=":vbrowser"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|density|screenSize|smallestScreenSize|layoutDirection"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- VM services (Google host, child processes, ptrace engine) -->
+<service
+            android:name="com.paradox.vm.vspace.VirtualSlotKeepAliveServiceP0"
+            android:exported="false"
+            android:process=":vp0" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualSlotKeepAliveServiceP1"
+            android:exported="false"
+            android:process=":vp1" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualSlotKeepAliveServiceP2"
+            android:exported="false"
+            android:process=":vp2" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualSlotKeepAliveServiceP3"
+            android:exported="false"
+            android:process=":vp3" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualMicroGHostService"
+            android:exported="false"
+            android:process=":vgms" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService0"
+            android:exported="false"
+            android:process=":vc0" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService1"
+            android:exported="false"
+            android:process=":vc1" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService2"
+            android:exported="false"
+            android:process=":vc2" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService3"
+            android:exported="false"
+            android:process=":vc3" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService4"
+            android:exported="false"
+            android:process=":vc4" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService5"
+            android:exported="false"
+            android:process=":vc5" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService6"
+            android:exported="false"
+            android:process=":vc6" />
+<service
+            android:name="com.paradox.vm.vspace.VirtualChildService7"
+            android:exported="false"
+            android:process=":vc7" />
+<service
+            android:name="com.paradox.vm.engine.ParadoxVmService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs user-initiated rootless container virtualization engine and display compositor" />
+    </application>
+
+    <!-- ==================== End of Paradox VM graft ==================== -->
+</manifest>

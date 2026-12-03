@@ -287,13 +287,29 @@ android {
         }
     }
 
+    externalNativeBuild {
+        cmake {
+            path 'vm-cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // The VM ships executable native binaries; they must be extracted so they can be exec'd.
+            useLegacyPackaging = true
+        }
+    }
+
     sourceSets {
         main {
-            res.srcDirs = ['res']
+            res.srcDirs = ['res', 'vm/res']
 
             // Lawnchair-TODO: Don't include Compose Disabled, but there's has to be another way of making this NOT long
-            java.srcDirs = ['src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features']
-            kotlin.directories.addAll('src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features')
+            // 'vm/com' = Paradox VM engine graft (vspace runtime + ptrace engine). Appended, so every
+            // existing Lawnchair source dir stays exactly as it was.
+            java.srcDirs = ['src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features', 'vm/com']
+            kotlin.directories.addAll('src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features', 'vm/com')
 
             manifest.srcFile 'AndroidManifest-common.xml'
             proto {
@@ -434,6 +450,8 @@ dependencies {
     implementation libs.chickenhook.restrictionbypass
     implementation libs.rikka.refine.runtime
 
+    // Paradox VM graft: the one dependency the VM engine needs that Lawnchair does not already have.
+    implementation "org.lsposed.hiddenapibypass:hiddenapibypass:6.1"
     implementation libs.androidx.activity.compose
     implementation libs.androidx.constraintlayout
     implementation libs.androidx.datastore.preferences
