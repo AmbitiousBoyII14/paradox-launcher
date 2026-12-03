@@ -287,6 +287,15 @@ android {
         }
     }
 
+    defaultConfig {
+        ndk {
+            // The VM's guest binaries are freestanding ARM/ARM64/x86_64 executables (see
+            // vm-cpp/paradox_guest_fb.c: no x86 32-bit path exists, deliberately). The launcher's own
+            // flavours also list emulator ABIs; the graft keeps only the ones the engine can build.
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+    }
+
     externalNativeBuild {
         cmake {
             // 'version' cannot be set here: in this Groovy root build file it resolves to the final
