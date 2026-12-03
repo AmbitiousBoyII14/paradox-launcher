@@ -85,8 +85,8 @@
             android:name="com.paradox.vm.launcherhost.LauncherVmInstallActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:label="Install into the VM"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
             <intent-filter>
                 <action android:name="com.paradox.vm.action.INSTALL_APK" />
                 <category android:name="android.intent.category.DEFAULT" />
