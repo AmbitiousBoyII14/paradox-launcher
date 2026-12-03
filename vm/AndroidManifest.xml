@@ -73,6 +73,25 @@
     <application>
 
         <!-- VM slot processes -->
+        <!-- The way into the VM without touching the launcher's UI: opens a system file picker,
+             installs the chosen APK/XAPK/APKS into the VM and launches it in a slot process. -->
+        <activity
+            android:name="com.paradox.vm.launcherhost.LauncherVmInstallActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="com.paradox.vm.action.INSTALL_APK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+        </activity>
+
 <activity
             android:name="com.paradox.vm.vspace.VirtualSpaceCrashActivity"
             android:exported="false"
