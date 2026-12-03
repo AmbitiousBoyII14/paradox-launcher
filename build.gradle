@@ -614,6 +614,19 @@ def paradoxCollect = { File root, String suffix ->
     return out
 }
 
+// Runs a command with plain Java APIs (no Gradle script object touched at execution time).
+def paradoxRun = { List<String> cmd, File workDir ->
+    def pb = new ProcessBuilder(cmd)
+    pb.directory(workDir)
+    pb.redirectErrorStream(true)
+    def proc = pb.start()
+    def out = new StringBuilder()
+    proc.inputStream.withReader { r -> out.append(r.text) }
+    def rc = proc.waitFor()
+    if (rc != 0) throw new GradleException("command failed (rc=" + rc + "): " + cmd.join(" ") + "\n" + out.toString().take(4000))
+    return out.toString()
+}
+
 tasks.register("buildParadoxGuestArt") {
     group = "paradox"
     description = "Compile GuestArtRuntime + Android FW shim into paradox_guest.jar / paradox_android_fw.jar"
@@ -651,11 +664,11 @@ tasks.register("buildParadoxGuestArt") {
 
         def guestSources = paradoxCollect(guestSrc, ".java")
         if (guestSources.isEmpty()) throw new GradleException("No guest ART sources under " + guestSrc)
-        exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", clsDir.absolutePath] + guestSources) }
+        paradoxRun([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", clsDir.absolutePath] + guestSources, paradoxBuildDir)
 
         def dalvikSources = paradoxCollect(dalvikSrc, ".java")
         if (!dalvikSources.isEmpty() && androidJar.isFile()) {
-            exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-cp", androidJar.absolutePath, "-d", clsDir.absolutePath] + dalvikSources) }
+            paradoxRun([javacBin, "--release", "8", "-encoding", "UTF-8", "-cp", androidJar.absolutePath, "-d", clsDir.absolutePath] + dalvikSources, paradoxBuildDir)
         }
 
         def classFiles = paradoxCollect(clsDir, ".class")
@@ -664,19 +677,19 @@ tasks.register("buildParadoxGuestArt") {
         def d8cmd = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", guestJar.absolutePath]
         if (androidJar.isFile()) d8cmd += ["--lib", androidJar.absolutePath]
         d8cmd += classFiles
-        exec { commandLine(d8cmd) }
+        paradoxRun(d8cmd, paradoxBuildDir)
         if (!guestJar.isFile() || guestJar.length() < 128) throw new GradleException("guest jar not produced")
 
         def fwSources = paradoxCollect(fwSrc, ".java")
         if (!fwSources.isEmpty()) {
-            exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", fwClsDir.absolutePath] + fwSources) }
+            paradoxRun([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", fwClsDir.absolutePath] + fwSources, paradoxBuildDir)
             def fwClasses = paradoxCollect(fwClsDir, ".class")
             def fwJar = new File(outDir, "paradox_android_fw.jar")
             fwJar.delete()
             def d8fw = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", fwJar.absolutePath]
             if (androidJar.isFile()) d8fw += ["--lib", androidJar.absolutePath]
             d8fw += fwClasses
-            exec { commandLine(d8fw) }
+            paradoxRun(d8fw, paradoxBuildDir)
         }
 
         logger.lifecycle("Paradox VM guest art: guest=" + guestJar.length() + " B, fw=" + new File(outDir, "paradox_android_fw.jar").length() + " B")
