@@ -618,7 +618,7 @@ tasks.register("buildParadoxGuestArt") {
         def btDir = new File(sdkDir, "build-tools")
         def btDirs = btDir.listFiles()
         if (btDirs != null) { btDirs = btDirs.sort { a, b2 -> b2.name <=> a.name } }
-        def d8Jar = btDirs?.collect { new File(it, "lib/d8.jar") }?.find { it.isFile }
+        def d8Jar = btDirs?.collect { new File(it, "lib/d8.jar") }?.find { it.isFile() }
         if (d8Jar == null) throw new GradleException("d8.jar not found under " + btDir)
         def compileSdk = paradoxCompileSdk
         def androidJar = new File(sdkDir, "platforms/android-" + compileSdk + "/android.jar")
