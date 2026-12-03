@@ -210,9 +210,8 @@ android {
     // shrinks the engine into a launcher that cannot start a guest.
     def paradoxVmKeep = rootProject.file("vm/paradox-vm-rules.pro")
     if (paradoxVmKeep.exists()) {
-        proguardFilesFromAosp = (proguardFilesFromAosp + [paradoxVmKeep]) as File[]
+        proguardFilesFromAosp = proguardFilesFromAosp + [paradoxVmKeep]
     }
-    proguardFilesFromAosp = proguardFilesFromAosp.toArray()
 
     def releaseSigning
     try {
@@ -249,7 +248,7 @@ android {
             minifyEnabled true
             shrinkResources true
             pseudoLocalesEnabled false
-            proguardFiles proguardFilesFromAosp + "proguard.pro"
+            proguardFiles proguardFilesFromAosp.toArray() + "proguard.pro"
         }
     }
 
