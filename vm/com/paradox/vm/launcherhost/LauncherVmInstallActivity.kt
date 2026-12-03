@@ -2,15 +2,20 @@
  * Copyright (C) 2026 Paradox VM Contributors
  * Licensed under the Apache License, Version 2.0
  *
- * The way IN to the VM: pick an APK, install it into the VM, launch it as a guest.
+ * The way IN to the VM: get an APK, install it into the VM, launch it as a guest.
  *
- * This used to be a transparent, noHistory activity that flashed a toast and finished. When it failed
- * you were dropped straight back into whatever app handed us the file — which then opened it on the
- * PHONE, and it looked like the VM had installed it "wrong". It also hid its own errors.
+ * History of this file: it started as a translucent, noHistory activity that flashed a toast and
+ * finished. On any failure you landed back in the app that handed us the file, which then opened the
+ * APK with the PHONE's installer — indistinguishable from "the VM opened it on my real phone", and the
+ * failure itself was invisible.
  *
- * Now it is a real, visible screen that stays put and tells you what it is doing:
- *   pick -> Installing… -> Installed <pkg> -> Launching…   or   a red error line you can read and copy.
- * It never opens the phone's installer and it never hands the APK back to the caller.
+ * It now owns the whole path:
+ *   - its own storage browser, so an APK is picked *inside* this screen (no system file manager, no
+ *     ROM "open with" dialog, nothing that can install on the phone),
+ *   - the system picker kept as a fallback button for scoped-storage cases,
+ *   - a visible screen with a live log that never closes itself and never finishes on failure,
+ *   - every step written to the runtime log AND mirrored to /storage/emulated/0/Launcher, so an
+ *     attempt can always be proven to have reached us.
  */
 package com.paradox.vm.launcherhost
 
@@ -23,6 +28,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.TypedValue
@@ -30,9 +36,12 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import com.paradox.vm.engine.ParadoxVmEngine
@@ -49,69 +58,111 @@ import java.io.File
 
 class LauncherVmInstallActivity : Activity() {
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        LauncherVmHost.boot(applicationContext)
+        // Home-screen icons are dispatched from here too, so "open this APK" never needs a phone app.
+        if (LauncherControl.handleApkViewIntent(this, intent)) {
+            super.onCreate(savedInstanceState)
+            finish()
+            return
+        }
+        super.onCreate(savedInstanceState)
+        harnessWindow()
+        buildAndShow()
+    }
+
     companion object {
         private const val TAG = "LAUNCHER_VM"
         private const val RC_PICK_APK = 4201
         private const val VM_ID = "vm_main"
+        private val APK_EXT = setOf("apk", "xapk", "apks", "apkm", "zip")
+        const val EXTRA_FROM_SETTINGS = "paradox_from_settings"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
     private lateinit var pickButton: Button
+    private lateinit var browseButton: Button
+    private lateinit var logBox: ScrollView
+    private lateinit var contentHost: FrameLayout
     private val lines = StringBuilder()
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        LauncherVmHost.boot(applicationContext)
-        setContentView(buildUi())
+    /**
+     * The ROM (vivo/OriginOS in the bug report) can hand a plain activity a transparent, 0x0 window,
+     * which makes every screen below silently invisible. Force an opaque background and a real size so
+     * this screen cannot be "opened but unseen" ever again.
+     */
+    private fun harnessWindow() {
+        runCatching {
+            window.setBackgroundDrawableResource(android.R.color.white)
+            window.setDimAmount(0f)
+            val dm = resources.displayMetrics
+            window.setLayout((dm.widthPixels * 0.98f).toInt(), (dm.heightPixels * 0.92f).toInt())
+        }
+    }
 
-        // If we were started by a VIEW intent on an APK, go straight to work; otherwise ask for a file.
+    private fun buildAndShow() {
+        // Proof of life: if this line is missing from the log, this screen was never opened and the
+        // problem is upstream of it (a different entry point, or an old build still installed).
+        log(
+            "installer screen opened — pkg=" + packageName + " v" + versionNameSafe() +
+                " intent=" + intent?.action,
+        )
+
+        contentHost = FrameLayout(this)
+        contentHost.addView(buildMainUi())
+        setContentView(contentHost)
+
         val incoming = intent?.data
         if (incoming != null) {
-            installAndLaunch(incoming)
-        } else {
-            pickApk()
+            installFromUri(incoming)
         }
     }
 
     // ------------------------------------------------------------------ UI
 
-    private fun buildUi(): View {
+    private fun buildMainUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(20))
+            setPadding(dp(18), dp(22), dp(18), dp(14))
             setBackgroundColor(Color.WHITE)
         }
 
         root.addView(TextView(this).apply {
             text = "Install into the VM"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 25f)
             setTextColor(Color.parseColor("#101418"))
         })
-
         root.addView(TextView(this).apply {
-            text = "The APK is copied into the VM and launched there with root. Nothing is installed on the phone."
+            text = "The APK is copied into the VM and launched there with root. Nothing is installed on " +
+                "the phone and the phone's installer is never opened."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(Color.parseColor("#5A6470"))
-            setPadding(0, dp(8), 0, dp(16))
+            setPadding(0, dp(6), 0, dp(14))
         })
 
         statusView = TextView(this).apply {
-            text = "Starting…"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            text = "Pick an APK below"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTextColor(Color.parseColor("#0B63CE"))
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, dp(10))
         }
         root.addView(statusView)
 
+        browseButton = Button(this).apply {
+            text = "Browse my storage (recommended)"
+            setOnClickListener { showBrowser(lastBrowseDir()) }
+        }
+        root.addView(browseButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
         pickButton = Button(this).apply {
-            text = "Choose an APK / XAPK / APKS"
+            text = "Use the system file picker instead"
             setOnClickListener { pickApk() }
         }
         root.addView(pickButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        val logBox = ScrollView(this).apply {
+        logBox = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#101418"))
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
@@ -121,29 +172,141 @@ class LauncherVmInstallActivity : Activity() {
             typeface = android.graphics.Typeface.MONOSPACE
             setTextIsSelectable(true)
         }
-        logBox.addView(logView, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        logBox.addView(logView, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(logBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
         row.addView(Button(this).apply {
             text = "Copy log"
-            setOnClickListener {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Paradox VM", lines.toString()))
-                statusView.text = "Log copied to clipboard"
-            }
+            setOnClickListener { copyLog() }
         })
         row.addView(Button(this).apply {
             text = "Close"
-            setOnClickListener { finish() }
+            setOnClickListener { finishAndRemoveTask() }
         })
         root.addView(row)
 
         return root
+    }
+
+    /** In-app browser. This is the part that keeps the APK from escaping to a phone app. */
+    private fun showBrowser(dir: File) {
+        val entries = runCatching { listEntries(dir) }.getOrDefault(emptyList())
+        val labels = entries.map { e ->
+            if (e.isDirectory) "[dir]  " + e.name
+            else e.name + "   (" + humanSize(e.length()) + ")"
+        }
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+        }
+        val header = TextView(this).apply {
+            text = dir.absolutePath
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.parseColor("#5A6470"))
+            setPadding(dp(16), dp(16), dp(16), dp(6))
+            setTextIsSelectable(true)
+        }
+        view.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val list = ListView(this)
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels.toMutableList())
+        list.setOnItemClickListener { _, _, position, _ ->
+            val f = entries[position]
+            when {
+                f.isDirectory -> showBrowser(f)
+                else -> {
+                    contentHost.removeAllViews()
+                    contentHost.addView(buildMainUiRebuilt())
+                    installFromFile(f)
+                }
+            }
+        }
+        view.addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(10), dp(6), dp(10), dp(10))
+        }
+        row.addView(Button(this).apply {
+            text = "Up"
+            isEnabled = dir.parentFile != null
+            setOnClickListener { dir.parentFile?.let { showBrowser(it) } }
+        })
+        row.addView(Button(this).apply {
+            text = "Type a path"
+            setOnClickListener { askForPath(dir) }
+        })
+        row.addView(Button(this).apply {
+            text = "Back"
+            setOnClickListener {
+                contentHost.removeAllViews()
+                contentHost.addView(buildMainUiRebuilt())
+            }
+        })
+        view.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        contentHost.removeAllViews()
+        contentHost.addView(view)
+        status("Showing " + dir.absolutePath + " — tap an .apk / .xapk / .apks")
+    }
+
+    /** The main UI instance is stateful; rebuild it when coming back from the browser. */
+    private fun buildMainUiRebuilt(): View {
+        val v = buildMainUi()
+        logView.text = lines.toString()
+        return v
+    }
+
+    private fun listEntries(dir: File): List<File> {
+        val all = dir.listFiles()?.toMutableList() ?: mutableListOf()
+        all.removeAll { it.name.startsWith(".") }
+        val dirs = all.filter { it.isDirectory && it.name != "Android" }
+            .sortedBy { it.name.lowercase() }
+        val files = all.filter { f ->
+            !f.isDirectory && APK_EXT.contains(f.extension.lowercase())
+        }.sortedByDescending { it.lastModified() }
+        // APKs first — the user came here for one.
+        return files + dirs
+    }
+
+    private fun lastBrowseDir(): File {
+        val candidates = listOf(
+            File(Environment.getExternalStorageDirectory(), "Download"),
+            File("/storage/emulated/0/Download"),
+            Environment.getExternalStorageDirectory(),
+            File("/storage/emulated/0"),
+        )
+        return candidates.firstOrNull { it.isDirectory } ?: filesDir
+    }
+
+    private fun askForPath(current: File) {
+        val input = EditText(this).apply {
+            setText(current.absolutePath)
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("APK or folder path")
+            .setView(input)
+            .setPositiveButton("Go") { _, _ ->
+                val f = File(input.text.toString().trim())
+                when {
+                    f.isDirectory -> showBrowser(f)
+                    f.isFile -> {
+                        contentHost.removeAllViews()
+                        contentHost.addView(buildMainUiRebuilt())
+                        installFromFile(f)
+                    }
+                    else -> status("No such file or folder: " + f.absolutePath, error = true)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun status(text: String, error: Boolean = false) {
@@ -156,11 +319,15 @@ class LauncherVmInstallActivity : Activity() {
     private fun log(line: String) {
         synchronized(lines) {
             lines.append(line).append('\n')
-            runOnUiThread {
-                logView.text = lines.toString()
-                VirtualSpaceDebugger.log(TAG, line, applicationContext)
-            }
         }
+        runOnUiThread { if (::logView.isInitialized) logView.text = lines.toString() }
+        runCatching { VirtualSpaceDebugger.log(TAG, line, applicationContext) }
+    }
+
+    private fun copyLog() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Paradox VM", lines.toString()))
+        status("Log copied to clipboard")
     }
 
     // --------------------------------------------------------------- picking
@@ -179,9 +346,11 @@ class LauncherVmInstallActivity : Activity() {
             )
         }
         try {
+            log("opening the system picker")
             startActivityForResult(intent, RC_PICK_APK)
         } catch (e: ActivityNotFoundException) {
-            status("No file picker on this device", error = true)
+            status("No system file picker on this device — use Browse my storage", error = true)
+            log("system picker missing: " + e.message)
         }
     }
 
@@ -189,50 +358,73 @@ class LauncherVmInstallActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != RC_PICK_APK) return
         val uri = data?.data
+        log("system picker returned resultCode=" + resultCode + " uri=" + uri)
         if (resultCode != RESULT_OK || uri == null) {
-            status("No file chosen — the phone's installer was NOT used")
+            status("Nothing picked — nothing was installed anywhere")
             return
         }
-        installAndLaunch(uri)
+        installFromUri(uri)
     }
 
     // ------------------------------------------------------------- installing
 
-    private fun installAndLaunch(uri: Uri) {
+    private fun installFromUri(uri: Uri) {
         val label = displayName(uri) ?: "guest.apk"
+        install(label) {
+            val dir = File(cacheDir, "vm-import").apply { mkdirs() }
+            File(dir, label.replace(Regex("[^A-Za-z0-9._-]"), "_")).also { out ->
+                contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input) { "Could not open the selected file" }
+                    out.outputStream().use { input.copyTo(it) }
+                }
+            }
+        }
+    }
+
+    private fun installFromFile(file: File) {
+        install(file.name) {
+            // Already a plain file: no copy needed unless it sits somewhere we cannot read twice.
+            if (file.canRead()) file else {
+                val dir = File(cacheDir, "vm-import").apply { mkdirs() }
+                File(dir, file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")).also { out ->
+                    file.inputStream().use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                }
+            }
+        }
+    }
+
+    private fun install(label: String, stage: () -> File) {
         status("Installing " + label + " into the VM…")
-        log("pick: " + label + " (" + uri + ")")
+        log("pick: " + label)
+        browseButton.isEnabled = false
         pickButton.isEnabled = false
         scope.launch {
             val result = runCatching {
                 val ctx = applicationContext
+                val staged = stage()
+                log("staged " + staged.length() + " B at " + staged.absolutePath)
+                require(staged.length() > 0) { "The selected file is empty" }
                 val engine = ParadoxVmEngine(ctx)
                 val vm = VmInstance(id = VM_ID, name = "Paradox VM")
-                log("staging file…")
-                val staged = stageApk(uri, label)
-                log("staged " + staged.length() + " B at " + staged.absolutePath)
-                try {
-                    status("Installing…")
-                    val entry = engine.installGuestApkFromFile(
-                        vm = vm,
-                        sourceFile = staged,
-                        friendlyLabel = label.replace(".apk", "").replace(".xapk", "").replace(".apks", ""),
-                        displayNameHint = label,
-                    ).getOrThrow()
-                    log("installed: " + entry.packageName + " (" + entry.label + ")")
-                    status("Installed " + entry.packageName)
-                    LauncherControl.markGuestPackage(ctx, entry.packageName)
-                    log("registered as a VM guest — its home icon will now start the VM copy")
-                    status("Launching " + entry.label + " in the VM…")
-                    val vmDir = engine.instanceDir(VM_ID)
-                    VirtualSpaceLauncher.launchApkFullScreen(ctx, vmDir, VM_ID, entry).getOrThrow()
-                    log("launch intent sent to slot process")
-                    entry.label
-                } finally {
-                    staged.delete()
-                }
+                status("Installing…")
+                val entry = engine.installGuestApkFromFile(
+                    vm = vm,
+                    sourceFile = staged,
+                    friendlyLabel = label.substringBeforeLast('.').ifBlank { label },
+                    displayNameHint = label,
+                ).getOrThrow()
+                log("installed: " + entry.packageName + " (" + entry.label + ")")
+                status("Installed " + entry.packageName)
+                LauncherControl.markGuestPackage(ctx, entry.packageName)
+                log("registered as a VM guest — its icon on the home screen will start the VM copy")
+                status("Launching " + entry.label + " in the VM…")
+                val vmDir = engine.instanceDir(VM_ID)
+                VirtualSpaceLauncher.launchApkFullScreen(ctx, vmDir, VM_ID, entry).getOrThrow()
+                log("launch intent sent to the VM slot process")
+                entry.label
             }
             withContext(Dispatchers.Main) {
+                browseButton.isEnabled = true
                 pickButton.isEnabled = true
                 result.onSuccess { launched ->
                     status("Launched " + launched + " in the VM")
@@ -241,36 +433,25 @@ class LauncherVmInstallActivity : Activity() {
                     val msg = root.message ?: root.javaClass.simpleName
                     status("Failed: " + msg, error = true)
                     log("FAILED: " + root.javaClass.simpleName + ": " + msg)
+                    root.cause?.let { log("  caused by: " + it.javaClass.simpleName + ": " + it.message) }
+                    // Deliberately no finish(): the failure stays on screen.
                     showFailure(root)
                 }
             }
         }
     }
 
-    /** A readable failure instead of a vanishing toast. */
     private fun showFailure(err: Throwable) {
         AlertDialog.Builder(this)
             .setTitle("Could not install into the VM")
             .setMessage(
                 (err.message ?: err.javaClass.simpleName) +
-                    "\n\nThe APK was NOT installed on your phone. Copy the log if this keeps happening.",
+                    "\n\nThe APK was NOT installed on your phone and the phone's installer was not " +
+                    "opened. Copy the log if this keeps happening.",
             )
-            .setPositiveButton("Copy log") { _, _ ->
-                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Paradox VM", lines.toString()))
-            }
+            .setPositiveButton("Copy log") { _, _ -> copyLog() }
             .setNegativeButton("Close", null)
             .show()
-    }
-
-    private fun stageApk(uri: Uri, label: String): File {
-        val dir = File(cacheDir, "vm-import").apply { mkdirs() }
-        val out = File(dir, label.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-        contentResolver.openInputStream(uri).use { input ->
-            requireNotNull(input) { "Could not open the selected file" }
-            out.outputStream().use { input.copyTo(it) }
-        }
-        return out
     }
 
     private fun displayName(uri: Uri): String? = runCatching {
@@ -278,6 +459,16 @@ class LauncherVmInstallActivity : Activity() {
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()
+
+    private fun versionNameSafe(): String = runCatching {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    }.getOrDefault("?")
+
+    private fun humanSize(bytes: Long): String = when {
+        bytes >= 1048576 -> String.format("%.1f MB", bytes / 1048576.0)
+        bytes >= 1024 -> String.format("%d KB", bytes / 1024)
+        else -> bytes.toString() + " B"
+    }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 

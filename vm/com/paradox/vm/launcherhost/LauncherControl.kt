@@ -196,9 +196,55 @@ object LauncherControl {
 
     fun openInstaller(context: Context) {
         val intent = Intent(context, LauncherVmInstallActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(
+                LauncherVmInstallActivity.EXTRA_FROM_SETTINGS,
+                true,
+            )
         }
-        context.startActivity(intent)
+        try {
+            context.startActivity(intent)
+            VirtualSpaceDebugger.log("LAUNCHER_VM", "installer requested from the Root page", context.applicationContext)
+        } catch (t: Throwable) {
+            VirtualSpaceDebugger.warn(
+                "LAUNCHER_VM",
+                "could not open the installer: " + t.javaClass.simpleName + ": " + t.message,
+                context.applicationContext,
+            )
+            toast(context, "Could not open the installer: " + (t.message ?: t.javaClass.simpleName))
+        }
+    }
+
+    /**
+     * The hard rule from the bug report: an APK chosen for the VM must never reach the phone's
+     * package installer. A file-manager app can still be handed an .apk by Android's generic
+     * "open with" flow, so the launcher claims that job for itself and drops it into the installer.
+     * Returns true when it handled the intent.
+     */
+    fun handleApkViewIntent(context: Context, intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_OPEN_DOCUMENT) return false
+        val data = intent.data ?: return false
+        val type = intent.type.orEmpty()
+        val isApk = type.contains("package-archive") ||
+            data.lastPathSegment?.endsWith(".apk", true) == true ||
+            data.toString().endsWith(".apk", true)
+        if (!isApk) return false
+        val next = Intent(context, LauncherVmInstallActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            this.data = data
+            this.type = "application/vnd.android.package-archive"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return runCatching {
+            context.startActivity(next)
+            VirtualSpaceDebugger.log(
+                "LAUNCHER_VM",
+                "an APK was opened on the phone; routing it into the VM installer instead of the phone installer",
+                context.applicationContext,
+            )
+            true
+        }.getOrDefault(false)
     }
 
     // --------------------------------------------------------------- runtime
@@ -257,7 +303,9 @@ object LauncherControl {
                     "intercept: " + pkg + " is marked as a guest but its APK is not in the VM (" + base.absolutePath + "); launching the phone copy",
                     app,
                 )
-                return false
+                toast(app, pkg + " is not actually in the VM yet — opening the VM installer")
+                runCatching { openInstaller(app) }
+                return true
             }
             val entry = com.paradox.vm.engine.GuestAppEntry(
                 packageName = pkg,
@@ -279,12 +327,16 @@ object LauncherControl {
                 .getOrThrow()
             true
         } catch (t: Throwable) {
+            val msg = t.javaClass.simpleName + ": " + t.message
             VirtualSpaceDebugger.warn(
                 "LAUNCHER_VM",
-                "intercept failed for " + pkg + ": " + t.javaClass.simpleName + ": " + t.message + " — falling back to the phone copy",
+                "intercept failed for " + pkg + ": " + msg + " — NOT launching the phone copy",
                 app,
             )
-            false
+            toast(app, pkg + " failed inside the VM (" + (t.message ?: t.javaClass.simpleName) + ")")
+            // Consume the launch: a guest that is in the VM must never quietly run on the phone
+            // instead, because that is exactly the symptom the user reported.
+            true
         }
     }
 
