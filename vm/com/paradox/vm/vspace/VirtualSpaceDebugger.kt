@@ -97,7 +97,7 @@ object VirtualSpaceDebugger {
      */
     fun exportBundle(context: Context): File? = runCatching {
         val ctx = context.applicationContext
-        val outDir = externalLogsDir(ctx) ?: return null
+        val outDir = externalLogsDir(ctx) ?: return@runCatching null
         val stamp = synchronized(timeFmt) { SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) }
         val out = File(outDir, "paradox_logs_" + stamp + ".txt")
         out.bufferedWriter().use { w ->
@@ -113,7 +113,7 @@ object VirtualSpaceDebugger {
             }
         }
         out
-    }
+    }.getOrNull()
 
     fun runtimeLogFile(context: Context? = null): File =
         File(logsDir(context), RUNTIME_FILE_NAME)
