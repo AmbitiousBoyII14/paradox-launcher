@@ -85,6 +85,7 @@ class LauncherVmInstallActivity : Activity() {
     private lateinit var pickButton: Button
     private lateinit var browseButton: Button
     private lateinit var logBox: ScrollView
+    private lateinit var stepsView: TextView
     private lateinit var contentHost: FrameLayout
     private val lines = StringBuilder()
     private var lastDir: File? = null
@@ -163,9 +164,29 @@ class LauncherVmInstallActivity : Activity() {
         }
         root.addView(pickButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
+        root.addView(TextView(this).apply {
+            text = "Steps"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.parseColor("#5A6470"))
+            setPadding(0, dp(14), 0, dp(4))
+        })
+
+        stepsView = TextView(this).apply {
+            text = "1  pick a file\n2  install into the VM\n3  launch it with root"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#101418"))
+            setBackgroundColor(Color.parseColor("#F6F7F9"))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        root.addView(stepsView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val spacer = android.view.View(this)
+        root.addView(spacer, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+
         logBox = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#101418"))
             setPadding(dp(10), dp(10), dp(10), dp(10))
+            visibility = View.GONE
         }
         logView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -181,6 +202,14 @@ class LauncherVmInstallActivity : Activity() {
             gravity = Gravity.END
             setPadding(0, dp(10), 0, 0)
         }
+        row.addView(Button(this).apply {
+            text = "Show log"
+            setOnClickListener {
+                val showing = logBox.visibility == View.VISIBLE
+                logBox.visibility = if (showing) View.GONE else View.VISIBLE
+                text = if (showing) "Show log" else "Hide log"
+            }
+        })
         row.addView(Button(this).apply {
             text = "Copy log"
             setOnClickListener { copyLog() }
@@ -387,6 +416,27 @@ class LauncherVmInstallActivity : Activity() {
         }
     }
 
+    /** The three steps, with a tick as each one lands. Replaces an empty black rectangle. */
+    private var stepDone = 0
+    private var stepNote = ""
+
+    private fun step(n: Int, note: String = "") {
+        stepDone = maxOf(stepDone, n)
+        if (note.isNotBlank()) stepNote = note
+        runOnUiThread {
+            if (!::stepsView.isInitialized) return@runOnUiThread
+            val labels = listOf("pick a file", "install into the VM", "launch it with root")
+            val sb = StringBuilder()
+            labels.forEachIndexed { i, label ->
+                val mark = if (i + 1 <= stepDone) "✓" else "•"
+                sb.append(mark).append("  ").append(i + 1).append("  ").append(label)
+                if (i + 1 == stepDone && stepNote.isNotBlank()) sb.append(" — ").append(stepNote)
+                sb.append('\n')
+            }
+            stepsView.text = sb.toString().trimEnd()
+        }
+    }
+
     private fun log(line: String) {
         synchronized(lines) {
             lines.append(line).append('\n')
@@ -467,6 +517,7 @@ class LauncherVmInstallActivity : Activity() {
     private fun install(label: String, stage: () -> File) {
         status("Installing " + label + " into the VM…")
         log("pick: " + label)
+        step(1, label)
         browseButton.isEnabled = false
         pickButton.isEnabled = false
         scope.launch {
@@ -485,6 +536,7 @@ class LauncherVmInstallActivity : Activity() {
                     displayNameHint = label,
                 ).getOrThrow()
                 log("installed: " + entry.packageName + " (" + entry.label + ")")
+                step(2, entry.packageName)
                 status("Installed " + entry.packageName)
                 LauncherControl.markGuestPackage(ctx, entry.packageName)
                 log("registered as a VM guest — its icon on the home screen will start the VM copy")
@@ -492,6 +544,7 @@ class LauncherVmInstallActivity : Activity() {
                 val vmDir = engine.instanceDir(VM_ID)
                 VirtualSpaceLauncher.launchApkFullScreen(ctx, vmDir, VM_ID, entry).getOrThrow()
                 log("launch intent sent to the VM slot process")
+                step(3, entry.label)
                 entry.label
             }
             withContext(Dispatchers.Main) {
@@ -499,6 +552,7 @@ class LauncherVmInstallActivity : Activity() {
                 pickButton.isEnabled = true
                 result.onSuccess { launched ->
                     status("Launched " + launched + " in the VM")
+                    step(3, launched)
                 }.onFailure { err ->
                     val root = VirtualSpaceDebugger.rootCause(err)
                     val msg = root.message ?: root.javaClass.simpleName

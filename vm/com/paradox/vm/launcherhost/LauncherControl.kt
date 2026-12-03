@@ -20,6 +20,7 @@ import com.paradox.vm.engine.VmInstance
 import com.paradox.vm.engine.VmRomManager
 import com.paradox.vm.vspace.GmsProvisioner
 import com.paradox.vm.vspace.HostAccountBridge
+import com.paradox.vm.vspace.VirtualAccountManager
 import com.paradox.vm.vspace.VirtualSpaceDebugger
 import com.paradox.vm.vspace.VirtualSpaceRuntime
 import java.io.File
@@ -373,6 +374,7 @@ object LauncherControl {
         val tokenOk: Boolean,
         val tokenProblem: String?,
         val guestCount: Int,
+        val vmAccounts: List<String> = emptyList(),
     ) {
         val headline: String
             get() = when {
@@ -407,6 +409,35 @@ object LauncherControl {
         return name
     }
 
+    /**
+     * v33: actually put the linked account INTO the VM's account store.
+     *
+     * Linking an account only remembered the name; nothing ever mirrored it into the VM, so guests kept
+     * launching with `accounts=0` (see the 22:21:51 log line) and games sat on their Google screen.
+     * This is the step that makes "linked" mean "visible to the guest", and it is idempotent.
+     */
+    fun syncAccountIntoVm(context: Context): String {
+        val app = context.applicationContext
+        return runCatching {
+            HostAccountBridge.setEnabled(app, true)
+            val rootfs = LauncherProvisioner.rootfs(app)
+            VirtualAccountManager.initForVm(app, VM_ID, rootfs)
+            val res = HostAccountBridge.mirrorHostAccounts(app, VirtualAccountManager)
+            val stored = VirtualAccountManager.listStoredAccounts("com.google").map { it.name }
+            val line = "VM account store: " + (if (stored.isEmpty()) "empty" else stored.joinToString(", ")) +
+                " (added=" + res.added + ", already=" + res.existed + ")" +
+                (res.problem?.let { " — " + it } ?: "")
+            VirtualSpaceDebugger.log("LAUNCHER_VM", "account sync: " + line, app)
+            line
+        }.getOrElse { "account sync failed: " + (it.message ?: it.javaClass.simpleName) }
+    }
+
+    /** What the VM (not the phone) currently thinks the Google account is. */
+    fun vmGoogleAccounts(context: Context): List<String> = runCatching {
+        VirtualAccountManager.initForVm(context.applicationContext, VM_ID, LauncherProvisioner.rootfs(context))
+        VirtualAccountManager.listStoredAccounts("com.google").map { it.name }
+    }.getOrDefault(emptyList())
+
     /** Probes probe + token mint + imported packages in one go. Blocking; call it off the main thread. */
     fun googleState(context: Context, tryMint: Boolean = false): GoogleState {
         val app = context.applicationContext
@@ -418,7 +449,7 @@ object LauncherControl {
         var tokenOk = false
         var tokenProblem: String? = null
         if (enabled && pinned != null && tryMint) {
-            val res = HostAccountBridge.fetchToken(app, pinned, HostAccountBridge.defaultTokenType())
+            val res = HostAccountBridge.fetchAnyToken(app, pinned)
             tokenOk = !res.token.isNullOrBlank()
             tokenProblem = if (tokenOk) null else res.problem
         }
@@ -431,6 +462,7 @@ object LauncherControl {
             tokenOk = tokenOk,
             tokenProblem = tokenProblem,
             guestCount = guestPackages(app).size,
+            vmAccounts = vmGoogleAccounts(app),
         )
     }
 

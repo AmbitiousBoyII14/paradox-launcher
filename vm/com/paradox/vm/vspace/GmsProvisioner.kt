@@ -62,6 +62,40 @@ object GmsProvisioner {
      * @param apkReadable     the VM process can actually open that file
      * @param alreadyInVm     `<vm>/rootfs/data/app/<pkg>/base.apk` already exists
      */
+    /**
+     * v33: components that are USELESS without Play Services.
+     *
+     * The reference device ended up with Gmail imported alone, which produced
+     * "Gmail is trying to use a certain Google Play services that isn't available" — a real, correct
+     * error: Gmail is a client, it needs com.google.android.gms next to it. An app that depends on the
+     * Play stack must never be imported without it, so `importFromHost` pulls the core in automatically.
+     */
+    val GMS_DEPENDENT: Set<String> = setOf(
+        "com.google.android.gm",                       // Gmail
+        "com.google.android.apps.docs",                // Drive
+        "com.google.android.apps.docs.editors.docs",   // Docs
+        "com.google.android.apps.docs.editors.sheets", // Sheets
+        "com.google.android.play.games",               // Play Games
+        "com.google.android.googlequicksearchbox",     // Google app
+        "com.google.android.gms.location.history",
+    )
+
+    /** The minimum needed for any of the above to work at all. */
+    val CORE_STACK: List<String> = listOf(
+        VirtualMicroGClient.PKG_GMS,     // com.google.android.gms
+        VirtualMicroGClient.PKG_GSF,     // com.google.android.gsf
+    )
+
+    /**
+     * Pure, testable: which packages must actually be imported for [requested] to function.
+     * Core stack first so a partial import still leaves a working back-end.
+     */
+    internal fun resolveImportSet(requested: List<String>, presentInVm: Set<String>): List<String> {
+        val needsCore = requested.any { GMS_DEPENDENT.contains(it) }
+        val core = if (needsCore) CORE_STACK.filterNot { presentInVm.contains(it) } else emptyList()
+        return (core + requested.filterNot { core.contains(it) }).distinct()
+    }
+
     internal fun planImport(
         installed: Boolean,
         sourceDir: String?,
@@ -150,7 +184,10 @@ object GmsProvisioner {
     ): List<ItemResult> {
         val pm = context.packageManager
         val out = ArrayList<ItemResult>()
-        val targets = (GMS_PACKAGES + extraPackages).distinct()
+        val requested = (GMS_PACKAGES + extraPackages).distinct()
+        // v33: never import a Play-stack client on its own — see GMS_DEPENDENT.
+        val already = presentPackages(vmRootfs).toSet()
+        val targets = resolveImportSet(requested, already)
         for ((i, pkg) in targets.withIndex()) {
             if (isCancelled()) break
             onProgress?.invoke(i + 1, targets.size, pkg)

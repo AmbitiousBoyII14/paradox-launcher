@@ -45,7 +45,25 @@ internal object HostAccountBridge {
     private const val KEY_PINNED_ACCOUNT = "pinned_account"
 
     val BRIDGED_TYPES: Set<String> = setOf("com.google")
-    private val COMMON_TOKEN_TYPES = listOf("oauth2:https://www.googleapis.com/auth/userinfo.email")
+
+    /**
+     * v33: the token types we ask the phone for, in order of how likely they are to be granted.
+     *
+     * `oauth2:https://www.googleapis.com/auth/userinfo.email` needs an OAuth client registered for
+     * *this* package, and a launcher does not have one — the reference device came back with
+     * `AuthenticatorException: UnregisteredOnApiConsole`, which is Google saying "no client for you",
+     * not "this phone cannot mint tokens".
+     *
+     * The order below starts with the request that a Google-signed-in phone is most likely to answer
+     * without any per-package registration, then falls back to the scope-based forms. Whichever one
+     * succeeds is remembered so later requests skip the failures.
+     */
+    private val COMMON_TOKEN_TYPES = listOf(
+        "androidmarket",                                                   // GMS-provisioned, no client needed
+        "oauth2:https://www.googleapis.com/auth/userinfo.profile",
+        "oauth2:https://www.googleapis.com/auth/userinfo.email",
+        "SID",                                                             // legacy, still answered by GMS
+    )
 
     internal fun shouldBridge(type: String?): Boolean = BRIDGED_TYPES.contains(type.orEmpty())
 
@@ -332,6 +350,51 @@ internal object HostAccountBridge {
     internal data class TokenResult(val token: String?, val problem: String?)
 
     internal fun defaultTokenType(): String = COMMON_TOKEN_TYPES.first()
+
+    internal fun tokenTypesToTry(): List<String> = COMMON_TOKEN_TYPES
+
+    private const val KEY_LAST_GOOD_TYPE = "last_good_token_type"
+
+    internal fun rememberGoodTokenType(context: Context, type: String) {
+        prefs(context).edit().putString(KEY_LAST_GOOD_TYPE, type).apply()
+    }
+
+    internal fun lastGoodTokenType(context: Context): String? =
+        prefs(context).getString(KEY_LAST_GOOD_TYPE, null)?.takeIf { it.isNotBlank() }
+
+    /**
+     * v33: try every token type until one is actually granted, and report each failure.
+     *
+     * This is what turns "Account linked, but this phone would not mint a token /
+     * UnregisteredOnApiConsole" into either a working token or a precise, complete reason.
+     */
+    internal fun fetchAnyToken(context: Context, accountName: String, timeoutMs: Long = 12_000L): TokenResult {
+        if (!isEnabled(context)) return TokenResult(null, "bridging is off")
+        val tried = StringBuilder()
+        lastGoodTokenType(context)?.let { cached ->
+            val first = fetchToken(context, accountName, cached, timeoutMs)
+            if (!first.token.isNullOrBlank()) return first
+            tried.append(cached).append(": ").append(first.problem).append("; ")
+        }
+        for (type in COMMON_TOKEN_TYPES) {
+            val res = fetchToken(context, accountName, type, timeoutMs)
+            if (!res.token.isNullOrBlank()) {
+                rememberGoodTokenType(context, type)
+                Log.i(TAG, "token minted with type=$type")
+                return res
+            }
+            tried.append(type).append(": ").append(res.problem).append("; ")
+            Log.i(TAG, "token type $type refused: ${res.problem}")
+        }
+        val summary = if (tried.contains("UnregisteredOnApiConsole")) {
+            "Google refused every token type (UnregisteredOnApiConsole): this build is not the copy " +
+                "Play installed, and it has no OAuth client of its own. The phone can still sign in " +
+                "normally; only the token hand-off is blocked. Tried: " + tried
+        } else {
+            "No token: " + tried
+        }
+        return TokenResult(null, summary)
+    }
 
     internal fun purgeBridgedTokens(context: Context) {
         clearPinnedAccount(context)

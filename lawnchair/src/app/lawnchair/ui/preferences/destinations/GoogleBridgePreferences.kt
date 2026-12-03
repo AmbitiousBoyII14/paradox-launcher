@@ -76,7 +76,13 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
         val name = LauncherControl.onGoogleAccountPicked(context, result.resultCode, result.data)
         if (name != null) {
             account = name
-            Toast.makeText(context, "Linked $name", Toast.LENGTH_LONG).show()
+            // v33: linking alone did nothing for the guest — the account has to be mirrored into the
+            // VM's own store, or the guest launches with accounts=0 and sits on its Google screen.
+            scope.launch {
+                val line = withContext(Dispatchers.IO) { LauncherControl.syncAccountIntoVm(context) }
+                Toast.makeText(context, line, Toast.LENGTH_LONG).show()
+                refresh(tryMint = true)
+            }
         } else if (result.resultCode != Activity.RESULT_OK) {
             Toast.makeText(context, "No account selected", Toast.LENGTH_SHORT).show()
         }
@@ -114,6 +120,20 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
                 },
             )
             if (account != null) {
+                ClickablePreference(
+                    label = "Send this account into the VM",
+                    subtitle = if (state.vmAccounts.isEmpty())
+                        "The VM's account store is EMPTY — guests see no account at all"
+                    else
+                        "In the VM: " + state.vmAccounts.joinToString(", "),
+                    onClick = {
+                        scope.launch {
+                            val line = withContext(Dispatchers.IO) { LauncherControl.syncAccountIntoVm(context) }
+                            Toast.makeText(context, line, Toast.LENGTH_LONG).show()
+                            refresh(tryMint = false)
+                        }
+                    },
+                )
                 ClickablePreference(
                     label = "Forget this account",
                     subtitle = "Guests go back to an empty account store",
@@ -164,6 +184,15 @@ fun GoogleBridgePreferences(modifier: Modifier = Modifier) {
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                Text(
+                    text = "UnregisteredOnApiConsole means Google refuses to mint a token for an app " +
+                        "that Play did not install — it is not the phone refusing. The account is still " +
+                        "linked and the VM still knows who you are; a game that only needs the account " +
+                        "name will now work. A game that needs a server-verified token cannot, and no " +
+                        "VM can change that. This page stops pretending otherwise.",
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }

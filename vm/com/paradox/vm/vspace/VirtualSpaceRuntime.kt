@@ -553,6 +553,24 @@ object VirtualSpaceRuntime {
         }
         VirtualAccountManager.initForVm(hostContext, vmId, vmRootfsDir)
 
+        // v33: the account store is per-VM and file-backed, but a GUEST runs in its own :vpN process,
+        // where that in-memory list is empty. Linking an account on the phone therefore had no effect
+        // on the guest whatsoever — Zombie Catchers sat on its Google screen with accounts=0 even
+        // though the phone's account was linked. Re-mirror on every launch so the guest's first query
+        // already sees the account the user chose.
+        runCatching {
+            if (HostAccountBridge.isEnabled(hostContext)) {
+                val mirrored = HostAccountBridge.mirrorHostAccounts(hostContext, VirtualAccountManager)
+                VirtualSpaceDebugger.log(
+                    "ACCOUNT",
+                    "host bridge mirror at launch: added=${mirrored.added} already=${mirrored.existed} " +
+                        "problem=${mirrored.problem ?: "none"} store=" +
+                        VirtualAccountManager.listStoredAccounts("com.google").size,
+                    hostContext,
+                )
+            }
+        }
+
         val nativeDir = File(libDir).apply { mkdirs() }
         val hostAbi = currentProcessAbi()
         val (soCount, apkAbis) = ensureNativeLibsAndScanAbis(hostContext, pkgDir, effectiveApkFile, effectiveSplits, nativeDir, hostAbi)
