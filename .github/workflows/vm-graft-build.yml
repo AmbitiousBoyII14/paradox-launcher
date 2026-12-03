@@ -31,9 +31,11 @@ jobs:
         with:
           cache-encryption-key: Da25KUVSE5jbGds2zXmfXw==
 
-      - name: Assemble daybreak github debug (Paradox Launcher + VM engine)
+      - name: Assemble debug + release (Paradox Launcher + VM engine)
         run: |
-          ./gradlew --no-daemon assembleLawnWithQuickstepGithubDebug
+          ./gradlew --no-daemon \
+            assembleLawnWithQuickstepGithubDebug \
+            assembleLawnWithQuickstepGithubRelease
 
       - name: Collect APKs
         if: always()
