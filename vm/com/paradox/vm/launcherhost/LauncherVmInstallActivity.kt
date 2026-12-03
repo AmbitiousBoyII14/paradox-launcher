@@ -112,7 +112,6 @@ class LauncherVmInstallActivity : Activity() {
         root.addView(pickButton, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         val logBox = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             setBackgroundColor(Color.parseColor("#101418"))
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
@@ -122,7 +121,7 @@ class LauncherVmInstallActivity : Activity() {
             typeface = android.graphics.Typeface.MONOSPACE
             setTextIsSelectable(true)
         }
-        logBox.addView(logView, ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        logBox.addView(logView, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(logBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
         val row = LinearLayout(this).apply {
