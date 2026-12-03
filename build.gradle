@@ -682,3 +682,11 @@ tasks.register("buildParadoxGuestArt") {
         logger.lifecycle("Paradox VM guest art: guest=" + guestJar.length() + " B, fw=" + new File(outDir, "paradox_android_fw.jar").length() + " B")
     }
 }
+
+// The engine reads paradox_guest.jar from assets at boot; make sure it exists before assets merge.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn("buildParadoxGuestArt")
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn("buildParadoxGuestArt")
+}
