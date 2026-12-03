@@ -92,11 +92,11 @@ object LauncherControl {
         val runtime = VirtualSpaceDebugger.runtimeLogFile(context)
         val crash = VirtualSpaceDebugger.crashLogFile(context)
         val runtimeLine = if (runtime.isFile) {
-            "runtime log · " + runtime.length() / 1024 + " KB"
+            "runtime log · " + (runtime.length() / 1024).toString() + " KB"
         } else {
             "runtime log · not written yet"
         }
-        val crashLine = if (crash.isFile) " · crash log · " + crash.length() / 1024 + " KB" else ""
+        val crashLine = if (crash.isFile) " · crash log · " + (crash.length() / 1024).toString() + " KB" else ""
         return runtimeLine + crashLine
     }
 

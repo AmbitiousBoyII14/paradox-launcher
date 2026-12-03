@@ -56,7 +56,7 @@ object RootSelfTest {
         checks += Check(
             "Rootfs extracted",
             sh.isFile,
-            if (sh.isFile) sh.absolutePath + " (" + sh.length() + " B)" else "missing " + sh.absolutePath,
+            if (sh.isFile) sh.absolutePath + " (" + sh.length().toString() + " B)" else "missing " + sh.absolutePath,
         )
 
         // 2. su planted
@@ -72,7 +72,7 @@ object RootSelfTest {
         checks += Check(
             "Guest framework",
             fw.isFile,
-            if (fw.isFile) fw.length() / 1024 + " KB" else "not planted yet",
+            if (fw.isFile) (fw.length() / 1024).toString() + " KB" else "not planted yet",
         )
 
         // 4. the truth about the host

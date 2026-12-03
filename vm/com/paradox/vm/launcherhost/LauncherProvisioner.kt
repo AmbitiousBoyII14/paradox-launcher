@@ -74,7 +74,7 @@ object LauncherProvisioner {
             val rom = VmRomManager.downloadPreset(app, preset) { f, msg ->
                 onProgress(Progress(Step.DOWNLOAD, 0.02f + f * 0.43f, msg))
             }
-            log(Step.DOWNLOAD, 0.45f, "Verified " + rom.name + " (" + rom.length() / 1024 + " KB, sha256 ok)")
+            log(Step.DOWNLOAD, 0.45f, "Verified " + rom.name + " (" + (rom.length() / 1024).toString() + " KB, sha256 ok)")
 
             // ---- 2. extract --------------------------------------------------
             log(Step.EXTRACT, 0.48f, "Extracting rootfs…")
