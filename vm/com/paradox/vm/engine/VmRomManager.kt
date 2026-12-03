@@ -303,9 +303,21 @@ object VmRomManager {
                             skipBytesExact(gzis, size)
                         }
                         '2' -> { // Symbolic link
+                            // v2.15: Alpine's /bin/sh IS a symlink (-> /bin/busybox). This used to
+                            // create it blindly and, worse, the check afterwards looked for a regular
+                            // file, so a perfectly extracted rootfs reported "bin/sh missing".
                             target.parentFile?.mkdirs()
                             deleteNoFollow(target)
-                            runCatching { Os.symlink(linkTarget, target.absolutePath) }
+                            val made = runCatching { Os.symlink(linkTarget, target.absolutePath) }
+                            if (made.isFailure) {
+                                // Some volumes refuse symlinks. Then resolve it loudly instead of
+                                // leaving a rootfs that only *looks* complete.
+                                val resolved = resolveLinkInsideRoot(canonicalRoot, linkTarget)
+                                if (resolved != null && resolved.isFile) {
+                                    runCatching { resolved.copyTo(target, overwrite = true) }
+                                    safeChmod(target, mode)
+                                }
+                            }
                             skipBytesExact(gzis, size)
                         }
                         '1' -> { // Hard link
@@ -363,6 +375,30 @@ object VmRomManager {
 
         onProgress(1.0f, "Rootfs ready ($extractedCount entries)")
         return extractedCount
+    }
+
+    /**
+     * Resolves a symlink target against the rootfs root, refusing anything that escapes it.
+     * Returns null when the link points outside the VM (which we never create).
+     */
+    fun resolveLinkInsideRoot(canonicalRoot: File, linkTarget: String): File? {
+        val rel = linkTarget.removePrefix("./").removePrefix("/")
+        val candidate = File(canonicalRoot, rel)
+        val normalized = candidate.toPath().normalize()
+        return if (normalized.startsWith(canonicalRoot.toPath())) candidate else null
+    }
+
+    /** True when `path` exists as a file OR as a symlink whose target exists. */
+    fun existsFollowingLinks(rootfsDir: File, relative: String): Boolean {
+        val f = File(rootfsDir, relative)
+        if (f.isFile) return true
+        if (!f.exists()) {
+            // Symbolic link whose target is absolute (e.g. /bin/busybox) — resolve inside the rootfs.
+            val raw = runCatching { java.nio.file.Files.readSymbolicLink(f.toPath()).toString() }.getOrNull()
+                ?: return false
+            return resolveLinkInsideRoot(rootfsDir.canonicalFile, raw)?.isFile == true
+        }
+        return false
     }
 
     private fun safeChmod(file: File, rawMode: Int) {

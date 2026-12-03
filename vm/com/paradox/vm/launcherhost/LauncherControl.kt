@@ -100,6 +100,35 @@ object LauncherControl {
         return runtimeLine + crashLine
     }
 
+    /**
+     * Writes every log the VM has into /storage/emulated/0/Launcher/paradox_logs_<stamp>.txt and returns
+     * the file, so it can be found with any file manager instead of hunting /data/user/0.
+     */
+    fun exportLogs(context: Context): File? = VirtualSpaceDebugger.exportBundle(context)
+
+    /**
+     * Full log as one string, newest sections last. This is what "copy to clipboard" hands over — the
+     * guest-process lines too, not just the public file.
+     */
+    fun logText(context: Context, maxChars: Int = 400_000): String {
+        val app = context.applicationContext
+        val sb = StringBuilder()
+        val dirs = listOfNotNull(
+            VirtualSpaceDebugger.externalLogsDir(app),
+            VirtualSpaceDebugger.privateLogsDir(app),
+        )
+        for (dir in dirs) {
+            dir.listFiles()?.filter { it.isFile && it.extension == "txt" }
+                ?.sortedBy { it.name }
+                ?.forEach { f ->
+                    sb.append("===== ").append(f.absolutePath).append(" =====\n")
+                    runCatching { sb.append(f.readText()) }
+                    sb.append('\n')
+                }
+        }
+        return if (sb.length <= maxChars) sb.toString() else sb.substring(sb.length - maxChars)
+    }
+
     /** Opens the runtime log in whatever can show text; copies the path if nothing can. */
     fun openDebugger(context: Context) {
         val file = VirtualSpaceDebugger.runtimeLogFile(context)

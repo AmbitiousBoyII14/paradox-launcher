@@ -52,12 +52,18 @@ object RootSelfTest {
         val rootfs = File(engine.instanceDir(VM_ID), "rootfs")
 
         // 1. rootfs on disk
-        val sh = File(rootfs, "bin/sh")
-        checks += Check(
-            "Rootfs extracted",
-            sh.isFile,
-            if (sh.isFile) sh.absolutePath + " (" + sh.length().toString() + " B)" else "missing " + sh.absolutePath,
-        )
+        // bin/sh in Alpine is a SYMLINK to /bin/busybox — checking isFile only was the bug that made a
+        // perfectly good rootfs report "missing".
+        val shPath = File(rootfs, "bin/sh")
+        val shOk = com.paradox.vm.engine.VmRomManager.existsFollowingLinks(rootfs, "bin/sh")
+        val shDetail = when {
+            shPath.isFile -> shPath.absolutePath + " (" + shPath.length().toString() + " B)"
+            shPath.exists() || shOk -> "symlink " + shPath.absolutePath + " -> " + runCatching {
+                java.nio.file.Files.readSymbolicLink(shPath.toPath()).toString()
+            }.getOrDefault("?") + " (resolves=" + shOk + ")"
+            else -> "missing " + shPath.absolutePath
+        }
+        checks += Check("Rootfs extracted", shOk, shDetail)
 
         // 2. su planted
         val su = File(rootfs, "system/bin/su").takeIf { it.isFile } ?: File(rootfs, "bin/su")
@@ -69,10 +75,15 @@ object RootSelfTest {
 
         // 3. guest framework
         val fw = File(rootfs, "system/framework/paradox_guest.jar")
+        val fwShim = File(rootfs, "system/framework/paradox_android_fw.jar")
         checks += Check(
             "Guest framework",
             fw.isFile,
-            if (fw.isFile) (fw.length() / 1024).toString() + " KB" else "not planted yet",
+            if (fw.isFile) {
+                (fw.length() / 1024).toString() + " KB" + (if (fwShim.isFile) " + fw shim " + (fwShim.length() / 1024).toString() + " KB" else "")
+            } else {
+                "not planted yet"
+            },
         )
 
         // 4. the truth about the host

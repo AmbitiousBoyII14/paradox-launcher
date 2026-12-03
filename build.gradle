@@ -330,6 +330,8 @@ android {
             kotlin.directories.addAll('src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features', 'vm/com')
 
             manifest.srcFile 'AndroidManifest-common.xml'
+            // Paradox VM guest framework jars (built by buildParadoxGuestArt below).
+            assets.srcDirs += [layout.buildDirectory.dir("generated/paradox-vm-assets").get().asFile.path]
             proto {
                 srcDirs = ['protos/', 'quickstep/protos_overrides/']
             }
@@ -574,4 +576,89 @@ licensee {
 
     bundleAndroidAsset = true
     androidAssetReportPath = 'licenses.json'
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paradox VM graft: build the guest ART framework DEX jars that the engine expects in assets/.
+// These are the same sources paradox-vm-2 compiles (vm/guest-art, vm/guest-art-dalvik, vm/android-fw).
+// Without this task the engine boots but reports "Guest framework: not planted yet", because there are
+// no assets to plant. Pure javac + d8 from the SDK — no extra plugins, no extra downloads.
+// ---------------------------------------------------------------------------------------------
+def paradoxVmAssetsDir = layout.buildDirectory.dir("generated/paradox-vm-assets")
+
+tasks.register("buildParadoxGuestArt") {
+    group = "paradox"
+    description = "Compile GuestArtRuntime + Android FW shim into paradox_guest.jar / paradox_android_fw.jar"
+
+    def guestSrc = file("vm/guest-art")
+    def dalvikSrc = file("vm/guest-art-dalvik")
+    def fwSrc = file("vm/android-fw")
+    def outDir = paradoxVmAssetsDir.get().asFile
+
+    inputs.dir(guestSrc)
+    inputs.dir(dalvikSrc)
+    inputs.dir(fwSrc)
+    outputs.dir(paradoxVmAssetsDir)
+
+    doLast {
+        def javaHome = System.getProperty("java.home")
+        def javacBin = new File(javaHome, "bin/javac").absolutePath
+        def javaBin = new File(javaHome, "bin/java").absolutePath
+        def sdkDir = android.sdkDirectory
+        def btDir = new File(sdkDir, "build-tools")
+        def btDirs = btDir.listFiles()
+        if (btDirs != null) { btDirs = btDirs.sort { a, b2 -> b2.name <=> a.name } }
+        def d8Jar = btDirs?.collect { new File(it, "lib/d8.jar") }?.find { it.isFile }
+        if (d8Jar == null) throw new GradleException("d8.jar not found under " + btDir)
+        def compileSdk = android.compileSdk
+        def androidJar = new File(sdkDir, "platforms/android-" + compileSdk + "/android.jar")
+
+        outDir.mkdirs()
+
+        def clsDir = new File(buildDir, "paradox-guest-classes")
+        def fwClsDir = new File(buildDir, "paradox-fw-classes")
+        clsDir.deleteDir(); clsDir.mkdirs()
+        fwClsDir.deleteDir(); fwClsDir.mkdirs()
+
+        def guestSources = guestSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        if (guestSources.isEmpty()) throw new GradleException("No guest ART sources under " + guestSrc)
+
+        exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", clsDir.absolutePath] + guestSources) }
+
+        def dalvikSources = dalvikSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        if (!dalvikSources.isEmpty() && androidJar.isFile()) {
+            exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-cp", androidJar.absolutePath, "-d", clsDir.absolutePath] + dalvikSources) }
+        }
+
+        def classFiles = clsDir.walkTopDown().findAll { it.isFile() && it.name.endsWith(".class") }.collect { it.absolutePath }
+        def guestJar = new File(outDir, "paradox_guest.jar")
+        guestJar.delete()
+        def d8cmd = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", guestJar.absolutePath]
+        if (androidJar.isFile()) d8cmd += ["--lib", androidJar.absolutePath]
+        d8cmd += classFiles
+        exec { commandLine(d8cmd) }
+        if (!guestJar.isFile() || guestJar.length() < 128) throw new GradleException("guest jar not produced")
+
+        def fwSources = fwSrc.walkTopDown().findAll { it.isFile() && it.name.endsWith(".java") }.collect { it.absolutePath }
+        if (!fwSources.isEmpty()) {
+            exec { commandLine([javacBin, "--release", "8", "-encoding", "UTF-8", "-d", fwClsDir.absolutePath] + fwSources) }
+            def fwClasses = fwClsDir.walkTopDown().findAll { it.isFile() && it.name.endsWith(".class") }.collect { it.absolutePath }
+            def fwJar = new File(outDir, "paradox_android_fw.jar")
+            fwJar.delete()
+            def d8fw = [javaBin, "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8", "--min-api", "26", "--output", fwJar.absolutePath]
+            if (androidJar.isFile()) d8fw += ["--lib", androidJar.absolutePath]
+            d8fw += fwClasses
+            exec { commandLine(d8fw) }
+        }
+
+        logger.lifecycle("Paradox VM guest art: " + guestJar.length() + " B guest, fw present=" + new File(outDir, "paradox_android_fw.jar").isFile())
+    }
+}
+
+// The engine reads paradox_guest.jar from assets at boot; make it exist before packaging.
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn("buildParadoxGuestArt")
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn("buildParadoxGuestArt")
 }

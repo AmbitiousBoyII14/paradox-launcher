@@ -12,6 +12,9 @@
  */
 package app.lawnchair.ui.preferences.destinations
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +54,19 @@ import kotlinx.coroutines.withContext
 @Composable
 fun RootPreferences(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    // Writing the log bundle to /storage/emulated/0/Launcher needs storage access on 9/10, and
+    // "All files access" on 11+. Asked once, from the launcher's own settings page.
+    val storageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* result handled by the write itself; a failure is reported in the toast */ }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT <= 32) {
+            val perm = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            if (context.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                storageLauncher.launch(perm)
+            }
+        }
+    }
     val navController = LocalNavController.current
     val scope = rememberCoroutineScope()
 
@@ -217,6 +233,31 @@ fun RootPreferences(modifier: Modifier = Modifier) {
                 label = "Runtime log",
                 subtitle = LauncherControl.logSummary(context),
                 onClick = { LauncherControl.openDebugger(context) },
+            )
+            ClickablePreference(
+                label = "Save logs to /storage/emulated/0/Launcher",
+                subtitle = "Writes one bundle file you can open with any file manager",
+                onClick = {
+                    scope.launch {
+                        val f = withContext(Dispatchers.IO) { LauncherControl.exportLogs(context) }
+                        Toast.makeText(
+                            context,
+                            f?.let { "Saved: " + it.absolutePath } ?: "Could not write to /storage/emulated/0/Launcher",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                },
+            )
+            ClickablePreference(
+                label = "Copy full log to clipboard",
+                subtitle = "Every process's lines, ready to paste here",
+                onClick = {
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) { LauncherControl.logText(context) }
+                        LauncherControl.copyToClipboard(context, text)
+                        Toast.makeText(context, text.length.toString() + " chars copied", Toast.LENGTH_SHORT).show()
+                    }
+                },
             )
         }
     }

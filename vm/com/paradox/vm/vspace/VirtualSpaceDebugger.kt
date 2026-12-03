@@ -17,11 +17,11 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 /**
  * Real-Time Runtime Debugger & Real-Time Crash Catcher for Paradox Virtual Space.
@@ -64,9 +64,55 @@ object VirtualSpaceDebugger {
         File(baseDir, "logs").mkdirs()
     }
 
+    /**
+     * Where logs are written. Since v2.15 that is a folder the user can actually reach with a file
+     * manager: /storage/emulated/0/Launcher. Guest processes (slots, :vgms, children) are not allowed to
+     * write there under scoped storage, so they keep using the app's private dir — but every parent
+     * process mirrors the same lines to the public folder, and the Debugger screen can export the lot.
+     */
     fun logsDir(context: Context? = null): File {
+        val ctx = context?.applicationContext
+        if (ctx != null) {
+            val external = externalLogsDir(ctx)
+            if (external != null) return external
+        }
         val base = context?.filesDir ?: appFilesDir ?: File("/data/local/tmp")
         return File(base, "logs").apply { mkdirs() }
+    }
+
+    /** Public, user-visible log folder: /storage/emulated/0/Launcher */
+    fun externalLogsDir(context: Context): File? = runCatching {
+        val dir = File(Environment.getExternalStorageDirectory(), "Launcher")
+        if (!dir.exists()) dir.mkdirs()
+        if (dir.isDirectory && dir.canWrite()) dir else null
+    }.getOrNull()
+
+    /** The app-private copies, which guests also write to. */
+    fun privateLogsDir(context: Context): File =
+        File(context.applicationContext.filesDir, "logs").apply { mkdirs() }
+
+    /**
+     * Copies every log the VM has (public + private, including guest-process lines) into one file the
+     * user can pick up later, and returns it. Used by the Debugger screen's Export action.
+     */
+    fun exportBundle(context: Context): File? = runCatching {
+        val ctx = context.applicationContext
+        val outDir = externalLogsDir(ctx) ?: return null
+        val stamp = synchronized(timeFmt) { SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) }
+        val out = File(outDir, "paradox_logs_" + stamp + ".txt")
+        out.bufferedWriter().use { w ->
+            w.write("# Paradox VM log bundle " + stamp + "\n")
+            w.write("# host package: " + ctx.packageName + "\n\n")
+            for (dir in listOfNotNull(externalLogsDir(ctx), privateLogsDir(ctx))) {
+                dir.listFiles()?.filter { it.isFile && it.extension == "txt" }?.forEach { f ->
+                    if (f.absolutePath == out.absolutePath) return@forEach
+                    w.write("===== " + f.absolutePath + " (" + f.length() + " B) =====\n")
+                    runCatching { w.write(f.readText()) }
+                    w.write("\n")
+                }
+            }
+        }
+        out
     }
 
     fun runtimeLogFile(context: Context? = null): File =

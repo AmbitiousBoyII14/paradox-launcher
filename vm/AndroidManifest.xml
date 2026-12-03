@@ -19,6 +19,12 @@
     <!-- GET_ACCOUNTS is what makes the phone-side Google bridge possible at all: see
          HostAccountBridge / VirtualAccountPickerActivity. Nothing here requests account *write*. -->
 <uses-permission android:name="android.permission.GET_ACCOUNTS" />
+    <!-- Public log folder (/storage/emulated/0/Launcher). Scoped storage on 11+ means these are only
+         honoured on older releases; on newer ones requestLegacyExternalStorage covers the write path
+         and MediaStore is the fallback. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />

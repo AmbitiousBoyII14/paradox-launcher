@@ -2736,15 +2736,49 @@ object VirtualSpaceRuntime {
         val vmBin = File(vmRootfs, "bin").apply { mkdirs() }
         val suBin = File(hostContext.applicationInfo.nativeLibraryDir, "libparadox_su.so")
         if (suBin.isFile) {
-            listOf("su", "sudo", "id", "whoami").forEach { linkName ->
-                val dst = File(vmBin, linkName)
-                runCatching {
-                    runCatching { Os.remove(dst.absolutePath) }
-                    Os.symlink(suBin.absolutePath, dst.absolutePath)
-                }.onFailure { err ->
-                    VirtualSpaceDebugger.warn("VROOT", "symlink $linkName failed: ${err.message}", hostContext)
+            // v2.15: link su into every bin dir a guest may search, not just <rootfs>/bin. The old code
+            // only populated <rootfs>/bin, so a guest whose PATH is /system/bin:/system/xbin (the
+            // default on every Android) found NOTHING — which is exactly "root isn't applying on the
+            // APKs". Now the same multi-call binary answers as su/sudo/id/whoami wherever they look.
+            val binDirs = listOf(
+                vmBin,
+                File(vmRootfs, "system/bin"),
+                File(vmRootfs, "system/xbin"),
+                File(vmRootfs, "sbin"),
+            )
+            for (dir in binDirs) {
+                dir.mkdirs()
+                listOf("su", "sudo", "whoami").forEach { linkName ->
+                    val dst = File(dir, linkName)
+                    runCatching {
+                        runCatching { Os.remove(dst.absolutePath) }
+                        Os.symlink(suBin.absolutePath, dst.absolutePath)
+                    }.onFailure { err ->
+                        // symlink refused (some volumes) -> copy the binary instead
+                        runCatching {
+                            suBin.copyTo(dst, overwrite = true)
+                            dst.setExecutable(true, false)
+                        }.onFailure {
+                            VirtualSpaceDebugger.warn("VROOT", "su link/copy $linkName failed: ${err.message}", hostContext)
+                        }
+                    }
+                }
+                // 'id' must NOT shadow the guest's own id binary if one exists; only add it where empty.
+                val idDst = File(dir, "id")
+                if (!idDst.exists()) {
+                    runCatching {
+                        Os.symlink(suBin.absolutePath, idDst.absolutePath)
+                    }.onFailure {
+                        runCatching { suBin.copyTo(idDst, overwrite = true); idDst.setExecutable(true, false) }
+                    }
                 }
             }
+            VirtualSpaceDebugger.log(
+                "VROOT",
+                "paradox_su linked into " + binDirs.joinToString(", ") { it.name } +
+                    " (guest PATH will find su without the engine being booted)",
+                hostContext,
+            )
         } else {
             VirtualSpaceDebugger.warn("VROOT", "libparadox_su.so not found in ${hostContext.applicationInfo.nativeLibraryDir}", hostContext)
         }
