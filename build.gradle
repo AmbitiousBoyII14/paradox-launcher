@@ -289,8 +289,8 @@ android {
 
     externalNativeBuild {
         cmake {
-            path 'vm-cpp/CMakeLists.txt'
-            version '3.22.1'
+            path = file('vm-cpp/CMakeLists.txt')
+            version = '3.22.1'
         }
     }
 
