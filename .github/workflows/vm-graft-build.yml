@@ -33,7 +33,7 @@ jobs:
 
       - name: Assemble daybreak github debug (Paradox Launcher + VM engine)
         run: |
-          ./gradlew --no-daemon assembleDaybreakGithubDebug
+          ./gradlew --no-daemon assembleLawnWithQuickstepGithubDebug
 
       - name: Collect APKs
         if: always()
