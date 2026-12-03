@@ -30,7 +30,7 @@ object LauncherRootFlow {
 
     data class RootState(
         val rootfsReady: Boolean,
-        val nativeIoSlots: Int,
+        val nativeIoActive: Boolean,
         val suPresent: Boolean,
         val vmDir: String,
     )
@@ -49,7 +49,7 @@ object LauncherRootFlow {
         if (prefs.getBoolean(KEY_ROOTFS_READY, false) && rootfs.isDirectory) {
             last = RootState(
                 rootfsReady = true,
-                nativeIoSlots = -1,
+                nativeIoActive = true,
                 suPresent = suInVm(context),
                 vmDir = vmDir.absolutePath,
             )
@@ -63,14 +63,15 @@ object LauncherRootFlow {
                 // Point the native I/O virtualizer at the VM's sdcard: this is what makes guest
                 // /storage/emulated/0 reads land in our rootfs instead of the phone's shared storage.
                 val sdcard = File(rootfs, "sdcard").apply { mkdirs() }
-                val slots = runCatching { ParadoxNativeIo.install(sdcard.absolutePath) }.getOrDefault(0)
+                // install() returns whether the native GOT/PLT hook took, not a slot count.
+                val ioActive = runCatching { ParadoxNativeIo.install(sdcard.absolutePath) }.getOrDefault(false)
                 prefs.edit().putBoolean(KEY_ROOTFS_READY, true).apply()
                 val suReady = suInVm(app)
-                last = RootState(true, slots, suReady, vmDir.absolutePath)
+                last = RootState(true, ioActive, suReady, vmDir.absolutePath)
                 val suText = if (suReady) "present" else "not yet"
                 VirtualSpaceDebugger.log(
                     TAG,
-                    "root ready: " + vmDir.absolutePath + " (native I/O slots=" + slots +
+                    "root ready: " + vmDir.absolutePath + " (native I/O hooked=" + ioActive +
                         ", su=" + suText + ")",
                     app,
                 )
