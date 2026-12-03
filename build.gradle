@@ -203,7 +203,16 @@ android {
             'proguard_flags.flags',
             'proguard_plugins.flags'
         ].collect { proj.file(it) }
-    }.flatten().findAll { it.exists() }.toArray()
+    }.flatten().findAll { it.exists() }
+
+    // Paradox VM graft: the engine loads guest APKs reflectively and calls into Android internals by
+    // name, so R8 must not rename or strip anything under com.paradox. Without this the release APK
+    // shrinks the engine into a launcher that cannot start a guest.
+    def paradoxVmKeep = rootProject.file("vm/paradox-vm-rules.pro")
+    if (paradoxVmKeep.exists()) {
+        proguardFilesFromAosp = (proguardFilesFromAosp + [paradoxVmKeep]) as File[]
+    }
+    proguardFilesFromAosp = proguardFilesFromAosp.toArray()
 
     def releaseSigning
     try {
