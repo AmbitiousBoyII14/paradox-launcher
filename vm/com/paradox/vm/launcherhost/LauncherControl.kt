@@ -16,6 +16,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import com.paradox.vm.engine.ParadoxVmEngine
+import com.paradox.vm.engine.VmInstance
 import com.paradox.vm.engine.VmRomManager
 import com.paradox.vm.vspace.VirtualSpaceDebugger
 import com.paradox.vm.vspace.VirtualSpaceRuntime
