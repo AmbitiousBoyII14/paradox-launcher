@@ -47,7 +47,9 @@ import app.lawnchair.ui.preferences.components.controls.SwitchPreference
 import app.lawnchair.ui.preferences.components.layout.ExpandAndShrink
 import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
 import app.lawnchair.ui.preferences.components.layout.PreferenceLayout
+import app.lawnchair.ui.preferences.LocalNavController
 import app.lawnchair.ui.preferences.navigation.HomeScreenGrid
+import app.lawnchair.ui.preferences.navigation.ParadoxVm
 import app.lawnchair.util.collectAsStateBlocking
 import com.android.launcher3.LauncherAppState
 import com.android.launcher3.LauncherSettings
@@ -72,6 +74,7 @@ fun HomeScreenPreferences(
     val prefs2 = preferenceManager2()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val navController = LocalNavController.current
     val hasMotionSensor = remember {
         context.getSystemService(SensorManager::class.java)
             ?.let { manager ->
@@ -93,6 +96,13 @@ fun HomeScreenPreferences(
             HomeLayoutSettings()
         }
 
+        PreferenceGroup {
+            ClickablePreference(
+                label = "Paradox VM",
+                subtitle = "Root, debugger and guest APKs",
+                onClick = { navController.navigate(route = ParadoxVm) },
+            )
+        }
         PreferenceGroup(heading = stringResource(id = R.string.general_label)) {
             val addIconToHomeAdapter = prefs.addIconToHome.getAdapter()
             val isDeckLayoutAdapter = prefs2.deckLayout.getAdapter()

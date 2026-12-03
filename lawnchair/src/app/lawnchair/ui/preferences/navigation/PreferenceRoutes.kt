@@ -147,6 +147,11 @@ data class GeneralCustomIconShapeCreator(val selectedId: ShapeRoute = ShapeRoute
 
 // Home Screen section routes
 @Serializable
+data object ParadoxVm : PreferenceRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/paradox-vm"
+}
+
+@Serializable
 data object HomeScreenGrid : PreferenceRoute, PreferenceDeepLink {
     override val deepLink = "$URI/home-screen-grid"
 }
