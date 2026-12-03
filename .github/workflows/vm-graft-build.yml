@@ -23,12 +23,9 @@ jobs:
           distribution: 'zulu'
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install NDK (Paradox VM native engine)
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+      # No android-actions/setup-android here: the runner's preinstalled cmdline-tools are a newer
+      # major version than that action expects, and it fails on them before Gradle ever runs. The SDK
+      # and NDK are already on the image; Gradle finds them through ANDROID_HOME.
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -36,9 +33,7 @@ jobs:
 
       - name: Assemble daybreak github debug (Paradox Launcher + VM engine)
         run: |
-          ./gradlew --no-daemon \
-            assembleDaybreakGithubDebug \
-            -PparadoxVmGraft=true
+          ./gradlew --no-daemon assembleDaybreakGithubDebug
 
       - name: Collect APKs
         if: always()
