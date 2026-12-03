@@ -7,6 +7,13 @@
   manifests are untouched — component merging means its activity, services, receivers and providers
   all still arrive exactly as before. Only these extra components are appended.
 
+  BUILD NOTE: this file is a FRAGMENT, not a standalone manifest. Gradle only merges the manifests
+  listed in sourceSets (`AndroidManifest-common.xml`, `lawnchair/AndroidManifest.xml`, ...), so for a
+  long time nothing in this file reached the APK at all — which is why `LauncherVmInstallActivity`
+  could not be started and why the guest slot processes (:vp0..:vp3) were never declared. Its
+  permissions/queries and its <application> children are now copied into AndroidManifest-common.xml.
+  If you edit this file, copy the change there too (or delete this file and edit the real one).
+
   Why the components are declared here: the VM engine targets four slot processes (:vp0..:vp3), a
   Google-host process (:vgms), eight child processes (:vc0..:vc7), a browser process (:vbrowser) and
   the ptrace engine service. Android will not start a component in a process it has not been told
@@ -122,6 +129,9 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="com.paradox.vm.action.ARM32_BRIDGE_LAUNCH" />
+            </intent-filter>
+        </activity>
+
 <activity
             android:name="com.paradox.vm.vspace.VirtualLaunchTrampolineP0"
             android:exported="false"
@@ -456,6 +466,7 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated rootless container virtualization engine and display compositor" />
+        </service>
     </application>
 
     <!-- ==================== End of Paradox VM graft ==================== -->
