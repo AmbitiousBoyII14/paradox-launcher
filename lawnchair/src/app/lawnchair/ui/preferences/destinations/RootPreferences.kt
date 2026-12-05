@@ -42,6 +42,7 @@ import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
 import app.lawnchair.ui.preferences.components.layout.PreferenceLayout
 import app.lawnchair.ui.preferences.navigation.GoogleBridge as GoogleBridgeRoute
 import app.lawnchair.ui.preferences.navigation.RootTerminal as RootTerminalRoute
+import app.lawnchair.ui.preferences.navigation.VmApps as VmAppsRoute
 import app.lawnchair.ui.preferences.navigation.VmGuest
 import app.lawnchair.ui.preferences.navigation.VmRoot as VmRootRoute
 import com.paradox.vm.launcherhost.LauncherControl
@@ -225,6 +226,30 @@ fun RootPreferences(modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+        }
+
+        PreferenceGroup(heading = "Whole launcher") {
+            var wholeVm by remember { mutableStateOf(LauncherControl.isWholeLauncherVm(context)) }
+            SwitchPreference(
+                checked = wholeVm,
+                onCheckedChange = {
+                    wholeVm = it
+                    LauncherControl.setWholeLauncherVm(context, it)
+                },
+                label = "Run every app in the VM",
+                description = if (wholeVm) {
+                    "On — the launcher IS the VM. Every icon starts inside it; an app that is not in the " +
+                        "VM yet is copied in from your phone the first time you tap it."
+                } else {
+                    "Off — only apps you added to the VM start there. Turn this on to make the VM the " +
+                        "whole launcher instead of one corner of it."
+                },
+            )
+            ClickablePreference(
+                label = "Apps and routing",
+                subtitle = "See where each app will start, and keep one on the phone if you want",
+                onClick = { navController.navigate(route = VmAppsRoute) },
+            )
         }
 
         PreferenceGroup(heading = "Guests") {

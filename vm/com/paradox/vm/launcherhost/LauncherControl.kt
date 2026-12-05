@@ -268,7 +268,201 @@ object LauncherControl {
 
     private const val KEY_GUEST_PKGS = "guest_packages"
 
-    /** Packages the user put INTO the VM. Only these are intercepted; everything else stays native. */
+    /**
+     * v36: the launcher is the VM, not a launcher with a Root page.
+     *
+     *   mode OFF -> only packages marked as guests are intercepted (previous behaviour)
+     *   mode ON  -> EVERY app launch goes through the VM. An app that is not in the VM yet is copied in
+     *               from the phone's own installation on the spot, then launched as a guest.
+     *
+     * The phone is never modified: the import only READS the APK the phone already has and runs that
+     * copy inside the VM.
+     */
+    private const val KEY_WHOLE_LAUNCHER = "whole_launcher_vm"
+
+    fun isWholeLauncherVm(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WHOLE_LAUNCHER, false)
+
+    fun setWholeLauncherVm(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WHOLE_LAUNCHER, enabled).apply()
+        VirtualSpaceDebugger.log(
+            "LAUNCHER_VM",
+            "whole-launcher VM mode " + (if (enabled) "ENABLED — every app launch goes to the VM" else "DISABLED"),
+            context.applicationContext,
+        )
+    }
+
+    /** Packages the user deliberately keeps on the phone even in whole-launcher mode. */
+    private const val KEY_PHONE_SIDE = "phone_side_packages"
+
+    fun phoneSideOverrides(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_PHONE_SIDE, emptySet()) ?: emptySet()
+
+    fun setPhoneSide(context: Context, pkg: String, phoneSide: Boolean) {
+        val cur = phoneSideOverrides(context).toMutableSet()
+        if (phoneSide) cur.add(pkg) else cur.remove(pkg)
+        prefs(context).edit().putStringSet(KEY_PHONE_SIDE, cur).apply()
+    }
+
+    /**
+     * Packages that must always start on the phone, whatever the mode: our own UI, the dialer/emergency
+     * surface, Settings, and the system packages other apps bind to. Routing those into a VM would break
+     * sign-in and remove the ability to fix anything when the VM misbehaves.
+     */
+    private fun phoneSidePackages(context: Context): Set<String> = setOf(
+        context.packageName,
+        context.packageName + ".debug",
+        "com.android.settings",
+        "com.android.phone",
+        "com.android.server.telecom",
+        "com.android.dialer",
+        "com.google.android.dialer",
+        "com.android.systemui",
+        "com.android.emergency",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.android.vending",
+        "com.android.webview",
+        "com.google.android.webview",
+        "com.google.android.trichromelibrary",
+        "android",
+        "com.android.providers.downloads",
+        "com.android.providers.media.module",
+    )
+
+    /** Pure decision, so the rule is testable and the log can always explain itself. */
+    internal fun shouldRouteThroughVm(
+        pkg: String?,
+        wholeMode: Boolean,
+        markedGuests: Set<String>,
+        phoneSide: Set<String>,
+        systemPhonePackages: Set<String>,
+    ): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (systemPhonePackages.contains(pkg)) return false
+        if (phoneSide.contains(pkg)) return false
+        if (!wholeMode) return markedGuests.contains(pkg)
+        return true
+    }
+
+    private fun guestDir(context: Context, pkg: String): File =
+        File(
+            ParadoxVmEngine(context.applicationContext).instanceDir(VM_ID),
+            "rootfs/data/app/" + pkg.replace(Regex("[^A-Za-z0-9._-]"), "_"),
+        )
+
+    /**
+     * v36: copy an app the phone already has into the VM, on demand.
+     *
+     * This is what makes whole-launcher mode real: an app that was never installed through the installer
+     * is imported from the phone's own APK (and its splits) the first time its icon is tapped.
+     */
+    private fun importFromPhoneIntoVm(app: Context, pkg: String): Boolean {
+        return try {
+            if (phoneSidePackages(app).contains(pkg)) return false
+            val pm = app.packageManager
+            val info = pm.getApplicationInfo(pkg, 0)
+            val source = File(info.sourceDir)
+            if (!source.isFile) {
+                VirtualSpaceDebugger.warn("LAUNCHER_VM", "whole-VM: $pkg has no readable base APK", app)
+                return false
+            }
+            val destDir = guestDir(app, pkg)
+            if (File(destDir, "base.apk").isFile) return true
+            destDir.mkdirs()
+            File(destDir, "base.apk").outputStream().use { o -> source.inputStream().use { it.copyTo(o) } }
+            val splits = info.splitSourceDirs?.map { File(it) }?.filter { it.isFile } ?: emptyList()
+            splits.forEachIndexed { i, split ->
+                val name = split.name.ifBlank { "split_$i.apk" }
+                File(destDir, name).outputStream().use { o -> split.inputStream().use { it.copyTo(o) } }
+            }
+            markGuestPackage(app, pkg)
+            VirtualSpaceDebugger.log(
+                "LAUNCHER_VM",
+                "whole-VM: imported $pkg from the phone (${File(destDir, "base.apk").length() / 1024} KB, " +
+                    "${splits.size} split(s)) — the phone's own copy is untouched",
+                app,
+            )
+            true
+        } catch (t: Throwable) {
+            VirtualSpaceDebugger.warn(
+                "LAUNCHER_VM",
+                "whole-VM: could not import $pkg: " + t.javaClass.simpleName + ": " + t.message,
+                app,
+            )
+            false
+        }
+    }
+
+    /** Every launchable app on the phone, with where it will start. Drives the Apps page. */
+    data class AppRoute(
+        val packageName: String,
+        val label: String,
+        val inVm: Boolean,
+        val phoneSide: Boolean,
+        val routedThroughVm: Boolean,
+        val system: Boolean,
+    )
+
+    fun appRoutes(context: Context): List<AppRoute> {
+        val app = context.applicationContext
+        val pm = app.packageManager
+        val whole = isWholeLauncherVm(app)
+        val marked = guestPackages(app)
+        val phoneSide = phoneSideOverrides(app)
+        val systemPhone = phoneSidePackages(app)
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = runCatching { pm.queryIntentActivities(launcherIntent, 0) }.getOrDefault(emptyList())
+        return activities
+            .mapNotNull { ri -> ri.activityInfo?.packageName }
+            .distinct()
+            .mapNotNull { pkg ->
+                val label = runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg)
+                val system = runCatching {
+                    (pm.getApplicationInfo(pkg, 0).flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                }.getOrDefault(false)
+                AppRoute(
+                    packageName = pkg,
+                    label = label,
+                    inVm = File(guestDir(app, pkg), "base.apk").isFile,
+                    phoneSide = phoneSide.contains(pkg),
+                    // A system app only goes into the VM when the user asks for it explicitly.
+                    routedThroughVm = shouldRouteThroughVm(
+                        pkg = pkg,
+                        wholeMode = whole && !system,
+                        markedGuests = marked,
+                        phoneSide = phoneSide,
+                        systemPhonePackages = systemPhone,
+                    ),
+                    system = system,
+                )
+            }
+            .sortedWith(compareBy({ !it.routedThroughVm }, { it.label.lowercase() }))
+    }
+
+    /** Imports the phone's apps into the VM ahead of time so the first tap is not a copy. */
+    suspend fun importAllLaunchableApps(
+        context: Context,
+        onProgress: ((done: Int, total: Int, label: String) -> Unit)? = null,
+    ): String {
+        val app = context.applicationContext
+        val routes = appRoutes(app)
+        var done = 0
+        var imported = 0
+        for (r in routes) {
+            onProgress?.invoke(done, routes.size, r.label)
+            if (importFromPhoneIntoVm(app, r.packageName)) imported++
+            done++
+        }
+        onProgress?.invoke(done, routes.size, "")
+        val line = "Imported $imported of ${routes.size} app(s) into the VM"
+        VirtualSpaceDebugger.log("LAUNCHER_VM", line, app)
+        return line
+    }
+
+    /** Packages the user put INTO the VM by hand. */
     fun guestPackages(context: Context): Set<String> =
         prefs(context).getStringSet(KEY_GUEST_PKGS, emptySet()) ?: emptySet()
 
@@ -294,26 +488,43 @@ object LauncherControl {
      */
     fun interceptLaunch(context: Context, pkg: String?, activityClass: String?): Boolean {
         if (pkg.isNullOrBlank()) return false
-        if (!guestPackages(context).contains(pkg)) return false
         val app = context.applicationContext
+        val whole = isWholeLauncherVm(app)
+        val route = shouldRouteThroughVm(
+            pkg = pkg,
+            wholeMode = whole,
+            markedGuests = guestPackages(app),
+            phoneSide = phoneSideOverrides(app),
+            systemPhonePackages = phoneSidePackages(app),
+        )
+        if (!route) return false
+
         return try {
             val engine = ParadoxVmEngine(app)
             val vm = VmInstance(id = VM_ID, name = "Paradox VM")
-            val pkgDir = File(engine.instanceDir(VM_ID), "rootfs/data/app/" + pkg.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            val pkgDir = guestDir(app, pkg)
             val base = File(pkgDir, "base.apk")
             if (!base.isFile) {
-                VirtualSpaceDebugger.warn(
-                    "LAUNCHER_VM",
-                    "intercept: " + pkg + " is marked as a guest but its APK is not in the VM (" + base.absolutePath + "); launching the phone copy",
-                    app,
-                )
-                toast(app, pkg + " is not actually in the VM yet — opening the VM installer")
-                runCatching { openInstaller(app) }
-                return true
+                if (!whole) {
+                    VirtualSpaceDebugger.warn(
+                        "LAUNCHER_VM",
+                        "intercept: $pkg is marked as a guest but its APK is not in the VM; opening the installer",
+                        app,
+                    )
+                    toast(app, pkg + " is not actually in the VM yet — opening the VM installer")
+                    runCatching { openInstaller(app) }
+                    return true
+                }
+                if (!importFromPhoneIntoVm(app, pkg)) {
+                    toast(app, "Could not bring $pkg into the VM — opening it on the phone instead")
+                    return false
+                }
             }
             val entry = com.paradox.vm.engine.GuestAppEntry(
                 packageName = pkg,
-                label = pkg,
+                label = runCatching {
+                    app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg),
                 subtitle = "VM guest",
                 isBuiltIn = false,
                 nativeAbis = emptyList(),
@@ -323,7 +534,8 @@ object LauncherControl {
             )
             VirtualSpaceDebugger.log(
                 "LAUNCHER_VM",
-                "intercept: launching " + pkg + " as a VM guest (root inside the VM, phone copy untouched)",
+                "intercept: launching $pkg as a VM guest (whole-launcher=$whole, root inside the VM, " +
+                    "phone copy untouched)",
                 app,
             )
             com.paradox.vm.vspace.VirtualSpaceLauncher
@@ -334,12 +546,10 @@ object LauncherControl {
             val msg = t.javaClass.simpleName + ": " + t.message
             VirtualSpaceDebugger.warn(
                 "LAUNCHER_VM",
-                "intercept failed for " + pkg + ": " + msg + " — NOT launching the phone copy",
+                "intercept failed for $pkg: $msg — NOT launching the phone copy",
                 app,
             )
             toast(app, pkg + " failed inside the VM (" + (t.message ?: t.javaClass.simpleName) + ")")
-            // Consume the launch: a guest that is in the VM must never quietly run on the phone
-            // instead, because that is exactly the symptom the user reported.
             true
         }
     }

@@ -45,6 +45,7 @@ import app.lawnchair.ui.preferences.destinations.HomeScreenPreferences
 import app.lawnchair.ui.preferences.destinations.GoogleBridgePreferences
 import app.lawnchair.ui.preferences.destinations.ParadoxVmPreferences
 import app.lawnchair.ui.preferences.destinations.RootPreferences
+import app.lawnchair.ui.preferences.destinations.VmAppsPreferences
 import app.lawnchair.ui.preferences.destinations.VmGuestPreferences
 import app.lawnchair.ui.preferences.destinations.RootTerminalPreference
 import app.lawnchair.ui.preferences.destinations.IconPickerPreference
@@ -167,6 +168,9 @@ fun PreferenceNavigation(
         composable<RootTerminal>(
             deepLinks = getDeepLink(RootTerminal),
         ) { RootTerminalPreference() }
+        composable<VmApps>(
+            deepLinks = getDeepLink(VmApps),
+        ) { VmAppsPreferences() }
         composable<GoogleBridge>(
             deepLinks = getDeepLink(GoogleBridge),
         ) { GoogleBridgePreferences() }

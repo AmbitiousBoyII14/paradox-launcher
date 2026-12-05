@@ -60,6 +60,11 @@ data object RootTerminal : PreferenceRoute, PreferenceDeepLink {
 }
 
 @Serializable
+data object VmApps : PreferenceRoute, PreferenceDeepLink {
+    override val deepLink = "$URI/root-apps"
+}
+
+@Serializable
 data object GoogleBridge : PreferenceRoute, PreferenceDeepLink {
     override val deepLink = "$URI/root-google"
 }
